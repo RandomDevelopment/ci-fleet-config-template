@@ -1,6 +1,6 @@
 # Optional host-local APT cache
 
-The reviewed development engine at `689c7c00deb0eebcb25f2284334a9f7168a25575`
+The reviewed development engine at `840fb9be8a1c69404a5eebcf17855eff13c6c928`
 advertises `apt_cache`. The cache is disabled by default and needs no new fleet
 schema field. ci-fleet does not discover, install or administer the cache server.
 Keep all actual endpoints, bypass hosts and generated APT files outside public
@@ -13,7 +13,7 @@ image IDs. Complete [manager staging](MANAGED-IMAGES.md) before adding host-loca
 settings because old managers reject them. Host edits and upgrades need separate
 host-specific authorization; a template update performs neither.
 
-The pinned [APT-cache runbook](https://github.com/RandomDevelopment/ci-fleet/blob/689c7c00deb0eebcb25f2284334a9f7168a25575/docs/APT-CACHE.md)
+The pinned [APT-cache runbook](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/APT-CACHE.md)
 defines `CI_FLEET_APT_HTTP_PROXY` and optional `CI_FLEET_NO_PROXY` in the protected
 root-owned mode-`0600` `/etc/ci-fleet/host.env`. Use only a credential-free HTTP
 origin with an optional port and trailing slash. Paths, query strings, fragments,

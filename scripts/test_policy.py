@@ -86,6 +86,37 @@ def documented_artifact_errors(root: Path) -> list[str]:
     return sorted(set(errors))
 
 
+ENGINE_DOC_LINK = re.compile(
+    r"https://github\.com/RandomDevelopment/ci-fleet/blob/([0-9a-f]{40})/([^)\s#]+)"
+)
+OPERATOR_GUIDES = (
+    "README.md", "AGENTS.md", "docs/UPDATING.md", "docs/DEPLOYMENT-POLICY.md",
+    "docs/MANAGED-IMAGES.md", "docs/APT-CACHE.md", "docs/LOCAL-VALIDATION.md", "SECURITY.md",
+)
+DEPLOYER_DOCUMENTS = {"docs/DEPLOYER-HOST.md", "docs/STAGING-QUICKSTART.md"}
+
+
+def superseded_engine_doc_links(root: Path) -> list[str]:
+    """Fail when an operator guide still links a ci-fleet page at a commit older than its recorded pin."""
+    record = json.loads((root / "template-compatibility.json").read_text(encoding="utf-8"))
+    core = record["reviewed_core"]["commit"]
+    deployer = record["deployment_policy_boundary"]["standalone_deployer"]["reviewed_core"]["commit"]
+    later = set(record.get("documentation_pins", {}).get("later_commits", []))
+    errors = []
+    for document in OPERATOR_GUIDES:
+        text = (root / document).read_text(encoding="utf-8")
+        for sha, path in ENGINE_DOC_LINK.findall(text):
+            pin = deployer if path in DEPLOYER_DOCUMENTS else core
+            if sha == pin or sha in later:
+                continue
+            owner = "standalone_deployer.reviewed_core.commit" if path in DEPLOYER_DOCUMENTS else "reviewed_core.commit"
+            errors.append(
+                f"{document}: ci-fleet {path} is linked at {sha}; "
+                f"use {pin} from template-compatibility.json {owner}"
+            )
+    return sorted(set(errors))
+
+
 class PolicyTests(unittest.TestCase):
     def test_portable_image_capability_is_boolean_in_active_and_pending_evidence(self):
         for source in ("engine-rollout-evidence.json", "next-engine-rollout-evidence.json",
@@ -2046,6 +2077,7 @@ class PolicyTests(unittest.TestCase):
             "example_engine",
             "template_release",
             "deployment_policy_boundary",
+            "documentation_pins",
         })
         self.assertEqual(
             compatibility["reviewed_core"],
@@ -2192,6 +2224,34 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(
                 documented_artifact_errors(copy),
                 ["README.md: documented path does not exist: scripts/missing-required.py"],
+            )
+
+    def test_operator_guides_cite_the_recorded_engine_pins(self) -> None:
+        record = json.loads((ROOT / "template-compatibility.json").read_text(encoding="utf-8"))
+        core = record["reviewed_core"]["commit"]
+        deployer = record["deployment_policy_boundary"]["standalone_deployer"]["reviewed_core"]["commit"]
+        later = record["documentation_pins"]["later_commits"]
+        self.assertEqual(later, sorted(set(later)))
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in later))
+        self.assertTrue({core, deployer}.isdisjoint(later))
+        self.assertEqual(superseded_engine_doc_links(ROOT), [])
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory) / "standalone"
+            shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"))
+            readme = copy / "README.md"
+            readme.write_text(
+                readme.read_text(encoding="utf-8")
+                + "\n[old capacity contract](https://github.com/RandomDevelopment/ci-fleet/blob/"
+                + "09cfc64044dfc72e6edb9269090286b4a20fd0a3/docs/CAPACITY-TELEMETRY.md)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                superseded_engine_doc_links(copy),
+                [
+                    "README.md: ci-fleet docs/CAPACITY-TELEMETRY.md is linked at "
+                    "09cfc64044dfc72e6edb9269090286b4a20fd0a3; "
+                    f"use {core} from template-compatibility.json reviewed_core.commit"
+                ],
             )
 
     def test_local_validation_uses_base_fleet_and_rollout_evidence(self) -> None:
