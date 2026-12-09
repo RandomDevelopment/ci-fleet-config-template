@@ -5,6 +5,16 @@
     "commit": "840fb9be8a1c69404a5eebcf17855eff13c6c928",
     "embedded_template_path": "templates/config-repository"
   },
+  "documentation_pins": {
+    "later_commits": [
+      "1c685dacc109597641fd13dfae48606e76f73ee7",
+      "3848226bb5a7ee5d8ba8b47d9e4b581e0c507ff8",
+      "587dee67c792aa51526f4059829fef9f6c3ca932",
+      "9d33814d157f8303ea0c0258c1f016bff4212a87",
+      "e61831c72787df57e76db3030ab7bb0b0986d369",
+      "fd4b75e374ae4da2230ff7bbbf708520969f3089"
+    ]
+  },
   "template_contract": {
     "fleet_schema_version": 3,
     "schema": "fleet.schema.json",

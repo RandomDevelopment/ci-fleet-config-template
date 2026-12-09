@@ -132,12 +132,15 @@ for repository rules and use the guide for the task below.
 | Validate a committed configuration | [Complete local validation](docs/LOCAL-VALIDATION.md) |
 | Add deployment inventory | [Deployment policy](docs/DEPLOYMENT-POLICY.md) |
 | Check disk admission after a supported install or upgrade | [Disk-pressure admission and readiness](docs/UPDATING.md#sampled-disk-pressure-admission-and-readiness) |
-| Configure optional host-enforced approval | [Adoption and recovery](docs/UPDATING.md#optional-host-enforced-configuration-approval) and the [pinned engine contract](https://github.com/RandomDevelopment/ci-fleet/blob/4467042bad40fcf1530840b8b4454d88ed526a21/docs/CONFIGURATION-APPROVAL.md) |
+| Configure optional host-enforced approval | [Adoption and recovery](docs/UPDATING.md#optional-host-enforced-configuration-approval) and the [pinned engine contract](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/CONFIGURATION-APPROVAL.md) |
 | Verify a template tag or review compatibility history | [Release records](docs/RELEASE.md) |
 
 Use `fleet.schema.json` for editor validation and `template-compatibility.json`
-to review the pinned contracts. The optional adopter-owned
-`next-engine-rollout-evidence.json` belongs to [engine upgrades](docs/UPDATING.md#upgrade-an-image-enforced-controller).
+to review the pinned contracts. When a reviewed core pin changes, update the
+operator links to match. For guides from newer engine revisions, record the
+full commit SHAs in `documentation_pins.later_commits` in sorted order. The
+optional adopter-owned `next-engine-rollout-evidence.json` belongs to
+[engine upgrades](docs/UPDATING.md#upgrade-an-image-enforced-controller).
 
 The [initial release tag](https://github.com/RandomDevelopment/ci-fleet-config-template/releases/tag/v1.0.0)
 was published on September 2, 2026. Its compatibility record retains the
