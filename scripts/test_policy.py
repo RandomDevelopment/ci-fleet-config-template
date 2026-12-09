@@ -86,6 +86,43 @@ def documented_artifact_errors(root: Path) -> list[str]:
     return sorted(set(errors))
 
 
+def superseded_engine_doc_links(root: Path) -> list[str]:
+    record = json.loads((root / "template-compatibility.json").read_text(encoding="utf-8"))
+    ordinary_pin = record["reviewed_core"]["commit"]
+    deployer_pin = record["deployment_policy_boundary"]["standalone_deployer"]["reviewed_core"]["commit"]
+    documentation_pins = record.get("documentation_pins", {"later_commits": []})
+    later_commits = documentation_pins.get("later_commits") if isinstance(documentation_pins, dict) else None
+    if not isinstance(later_commits, list) or any(
+        not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)
+        for commit in later_commits
+    ) or later_commits != sorted(later_commits) or {ordinary_pin, deployer_pin}.intersection(later_commits):
+        return ["template-compatibility.json documentation_pins.later_commits must be a sorted list "
+                "of full lowercase commit SHAs disjoint from both reviewed core pins"]
+
+    deployer_docs = ("docs/DEPLOYER-HOST.md", "docs/STAGING-QUICKSTART.md")
+    documents = (
+        "README.md", "AGENTS.md", "docs/UPDATING.md", "docs/DEPLOYMENT-POLICY.md",
+        "docs/MANAGED-IMAGES.md", "docs/APT-CACHE.md", "docs/LOCAL-VALIDATION.md", "SECURITY.md",
+        *deployer_docs,
+    )
+    link = re.compile(r"https?://github\.com/RandomDevelopment/ci-fleet/blob/([0-9a-fA-F]{40})/([^#?\s<>()\"'`]+)")
+    errors = []
+    for document in documents:
+        path = root / document
+        if not path.is_file():
+            continue
+        for commit, target in link.findall(path.read_text(encoding="utf-8")):
+            pin = ordinary_pin
+            key = "reviewed_core.commit"
+            if target in deployer_docs:
+                pin = deployer_pin
+                key = f"deployment_policy_boundary.standalone_deployer.{key}"
+            if commit != pin and commit not in later_commits:
+                errors.append(f"{document}: ci-fleet {target} is linked at {commit[:8]}…; "
+                              f"use {pin[:8]}… from template-compatibility.json {key}")
+    return sorted(set(errors))
+
+
 class PolicyTests(unittest.TestCase):
     def test_portable_image_capability_is_boolean_in_active_and_pending_evidence(self):
         for source in ("engine-rollout-evidence.json", "next-engine-rollout-evidence.json",
@@ -2040,6 +2077,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(set(compatibility), {
             "schema_version",
             "reviewed_core",
+            "documentation_pins",
             "template_contract",
             "optional_capabilities",
             "standalone_safety_deltas",
@@ -2192,6 +2230,20 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(
                 documented_artifact_errors(copy),
                 ["README.md: documented path does not exist: scripts/missing-required.py"],
+            )
+
+    def test_engine_doc_links_use_reviewed_pins(self) -> None:
+        self.assertEqual(superseded_engine_doc_links(ROOT), [])
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "standalone"
+            shutil.copytree(ROOT, fixture, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"))
+            with (fixture / "README.md").open("a", encoding="utf-8") as readme:
+                readme.write("\n[Capacity telemetry](https://github.com/RandomDevelopment/ci-fleet/blob/"
+                             "09cfc64044dfc72e6edb9269090286b4a20fd0a3/docs/CAPACITY-TELEMETRY.md)\n")
+            self.assertEqual(
+                superseded_engine_doc_links(fixture),
+                ["README.md: ci-fleet docs/CAPACITY-TELEMETRY.md is linked at 09cfc640…; "
+                 "use 840fb9be… from template-compatibility.json reviewed_core.commit"],
             )
 
     def test_local_validation_uses_base_fleet_and_rollout_evidence(self) -> None:

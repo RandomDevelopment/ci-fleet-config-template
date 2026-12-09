@@ -893,7 +893,7 @@ checkpoint, and requires separate authorized host verification.
 ## Optional host-enforced configuration approval
 
 The reviewed
-[configuration approval contract](https://github.com/RandomDevelopment/ci-fleet/blob/4467042bad40fcf1530840b8b4454d88ed526a21/docs/CONFIGURATION-APPROVAL.md)
+[configuration approval contract](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/CONFIGURATION-APPROVAL.md)
 describes the opt-in engine capability `configuration_approval_gate`, with no new
 `fleet.json` field. Review and adopt a compatible immutable engine SHA under
 the existing capability-rollout rules. Importing template documentation or
@@ -911,7 +911,7 @@ The operator provisions `/etc/ci-fleet/config-review-policy.json` and
 `/etc/ci-fleet/config-review-required`, which contains exactly `1` followed by
 a newline. Both must be root-owned regular files with mode `0600`, in
 root-owned directories that reject group and other writes. Follow the reviewed
-[fictional policy example](https://github.com/RandomDevelopment/ci-fleet/blob/f5d3c45dd4eb09ac9cefe16bde7a457673fff678/host/config-review-policy.json.example)
+[fictional policy example](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/host/config-review-policy.json.example)
 for the numeric repository, workflow, and allowed reviewer IDs, trusted branch,
 and required job names. Keep the policy, marker, credentials, rendered runtime
 configuration, and approval evidence host-local, outside public and private
@@ -1201,7 +1201,7 @@ After an authorized operator has installed that engine, review the preceding
 seven days on each controller with:
 
 ```bash
-sudo /opt/ci-fleet/current/scripts/health.py capacity-report
+sudo python3 /opt/ci-fleet/current/scripts/health.py capacity-report
 ```
 
 The read-only JSON report groups data by logical pool and reports nearest-rank
@@ -1209,7 +1209,7 @@ p50 and p95 values for observed host and runner metrics, along with sample and
 anonymous runner-observation counts. An empty report means no managed runner
 was observed. Sampling runs on the host, keeps bounded history there, and does
 not add data to heartbeat or outbound status-report payloads. The reviewed
-[capacity telemetry contract](https://github.com/RandomDevelopment/ci-fleet/blob/09cfc64044dfc72e6edb9269090286b4a20fd0a3/docs/CAPACITY-TELEMETRY.md)
+[capacity telemetry contract](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/CAPACITY-TELEMETRY.md)
 defines the retention and data boundaries. The sampler discards records older
 than eight days and compacts history at its reviewed 26,000/24,000-record
 thresholds.
