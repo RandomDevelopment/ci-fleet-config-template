@@ -138,9 +138,9 @@ for repository rules and use the guide for the task below.
 Use `fleet.schema.json` for editor validation and `template-compatibility.json`
 to review the pinned contracts. When a reviewed core pin changes, update the
 operator links to match. For guides from newer engine revisions, record the
-full commit SHAs in `documentation_pins.later_commits` in sorted order.
-The optional adopter-owned
-`next-engine-rollout-evidence.json` belongs to [engine upgrades](docs/UPDATING.md#upgrade-an-image-enforced-controller).
+full commit SHAs in `documentation_pins.later_commits` in sorted order. The
+optional adopter-owned `next-engine-rollout-evidence.json` belongs to
+[engine upgrades](docs/UPDATING.md#upgrade-an-image-enforced-controller).
 
 The [initial release tag](https://github.com/RandomDevelopment/ci-fleet-config-template/releases/tag/v1.0.0)
 was published on September 2, 2026. Its compatibility record retains the
