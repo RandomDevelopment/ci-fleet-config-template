@@ -52,12 +52,9 @@ Before starting, prepare:
      --runner-image-digest sha256:REVIEWED_RUNNER_SCALAR
    ```
 
-   Set `--architecture` to the target host architecture and use the reviewed
-   image config digests for that architecture and engine.
-   The two values must be distinct and nonzero. The public example images are
-   placeholders. Run `./scripts/init.sh --help` for additional options. The
-   initializer checks its output before replacing it and requires explicit
-   `--force` to replace a configured file.
+   Use the target architecture and the two reviewed image config digests.
+   Run `./scripts/init.sh --help` for other options. Review an existing
+   configuration before using `--force` to replace it.
 
 2. Review the logical mappings in `fleet.json`. Keep the
    `engine-rollout-evidence.json` controller map empty for the first install
@@ -97,35 +94,23 @@ and [native acceptance prerequisites](docs/LOCAL-VALIDATION.md#native-disk-admis
 Application repositories publish `scripts/ci/plan.json` and implement
 `./scripts/ci/run.sh <task> --shard INDEX/TOTAL` in their Docker test
 environment. Keep `fast` and `full` as aggregate developer commands.
-Submit all independent jobs and leave worker capacity to the fleet. Each
-ordinary job has a five-minute ceiling. Target at most four minutes of test
-payload per shard to leave time for startup and reporting. Assign each
-runner group to one pool, keep public repositories out of the pool, and
-include both active and drained controller maxima in its capacity budget.
+Submit independent jobs together. Allow a minute for startup and reporting
+within each five-minute job. Include run, task and shard in the Compose
+project name so concurrent jobs cannot share resources.
 
 ## Deployment inventory
 
-`host_groups`, `environments`, project `deployments` and
-`required_secret_names` describe logical inventory. The template and its
-initializer neither install nor enable a deployer. Inventory flags and passed
-validation confer no deployment approval. Production entries require
-`requires_approval: true` and `automatic: false`.
-
-The reviewed standalone deployer supports separately authorized staging on a
-dedicated host and rootless daemon. It uses protected host-local policy,
-an application-owned adapter, a digest-pinned image and independent approval of
-the exact source and artifact. The reviewed core supports verified-stop rollback
-for exclusive staging services through host-local policy. Production deployment,
-cleanup and rollback remain disabled.
+Use the [fleet schema](fleet.schema.json) to map projects to logical
+environments and host groups. Inventory grants no deployment authority.
+Staging requires a dedicated host, rootless daemon, protected policy and
+independent approval of the exact source and image digest.
+Production deployment, cleanup and rollback remain disabled.
 See the [deployment policy guide](docs/DEPLOYMENT-POLICY.md) and the
 [pinned core deployer runbook](https://github.com/RandomDevelopment/ci-fleet/blob/461a707a688dd4cd03ddbc15a0bad69ff34b6635/docs/DEPLOYER-HOST.md).
 The [deployment path diagram](https://github.com/RandomDevelopment/ci-fleet/blob/fd4b75e374ae4da2230ff7bbbf708520969f3089/docs/ARCHITECTURE.md#application-deployment-path)
 shows the handoff from application CI to the staging host.
 
 ## Where to go next
-
-Maintainers and agents use the same guides. Agents start with [AGENTS.md](AGENTS.md)
-for repository rules and use the guide for the task below.
 
 | Task | Guide |
 | --- | --- |
@@ -139,10 +124,8 @@ for repository rules and use the guide for the task below.
 | Verify a template tag or review compatibility history | [Release records](docs/RELEASE.md) |
 
 Use `fleet.schema.json` for editor validation and `template-compatibility.json`
-to review the pinned contracts. When a reviewed core pin changes, update the
-operator links to match. For guides from newer engine revisions, record the
-full commit SHAs in `documentation_pins.later_commits` in sorted order. The
-optional adopter-owned `next-engine-rollout-evidence.json` belongs to
+to review the pinned contracts. The optional adopter-owned
+`next-engine-rollout-evidence.json` belongs to
 [engine upgrades](docs/UPDATING.md#upgrade-an-image-enforced-controller).
 
 The [initial release tag](https://github.com/RandomDevelopment/ci-fleet-config-template/releases/tag/v1.0.0)

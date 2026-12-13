@@ -9,15 +9,9 @@ The deployer reads protected host-local policy with `SCHEMA_VERSION=1`.
 `fleet.json` remains schema-v3 logical inventory. The initializer produces
 inventory only, so fresh and existing adopters use the same external policy path.
 The [optional ordinary-CI Docker policies](UPDATING.md#optional-docker-network-and-storage-policy) do not
-authorize deployment or cleanup on an application daemon. Public fleet examples
-continue to omit those optional policies and retain their reviewed engine pins.
-
-`template-compatibility.json` records both contracts. Its top-level
-`reviewed_core` pins the embedded ordinary-CI template. The nested
-`deployment_policy_boundary.standalone_deployer.reviewed_core` pins the deployer.
-Neither pin silently upgrades a controller or grants deployment authority.
-This development pin supersedes the deployer baseline in published `v1.1.0`;
-the published release identity remains unchanged.
+authorize deployment or cleanup on an application daemon. Review both pins
+in [the compatibility record](../template-compatibility.json). The deployer
+pin supersedes the published `v1.1.0` baseline without changing that release.
 
 | Role | Boundary v2 support | Authority |
 | --- | --- | --- |
@@ -43,7 +37,7 @@ runtime files outside public and private configuration Git.
 | Project `example-app`, repository `example-org/example-app` | Select the application-owned adapter and exact `SOURCE_COMMIT` | Source is a reviewed full lowercase commit SHA |
 | Project `image` repository | Select one `ARTIFACT_IMAGE` ending in `@sha256:<64 lowercase hex>` | Approval binds that exact image digest and source, without rebuilding for production |
 | Environment `example-staging`, group `example-staging-apps` of class `staging` | Operator chooses `ENVIRONMENT=staging`, a logical `TARGET_ID` and dedicated `DEPLOYER_IDENTITY` | Environment, target, identity and daemon are isolated from CI and production |
-| `automatic` and `requires_approval` | Intended inventory policy only | Neither value creates an approval or permits automatic request submission |
+| Environments in a production host group | Set `automatic: false` and `requires_approval: true` in the inventory | These settings grant no deployment approval or authority to submit requests |
 | `required_secret_names` | Operator provisions a target-scoped protected credential file | Names are not credentials, and a secret store is not approval |
 | Reviewed deployer core and application adapter | `CORE_REF`, `ADAPTER_PATH` and `ADAPTER_SHA256` | Core is the exact reviewed checkout; adapter bytes match SHA-256 at an immutable digest-suffixed path |
 | Independent deployment approval | `APPROVAL_PROVIDER` and `APPROVAL_EVIDENCE_PATH` | Approval binds environment, target, source, artifact, approver, policy, stable approval ID and UTC time |
@@ -198,29 +192,17 @@ journal reconciliation, not deletion of guards or evidence to force progress.
 
 Never register the deployer as a GitHub runner, accept PR jobs on it, share a CI
 Docker daemon, or use ordinary-CI runner groups or routing labels to dispatch
-privileged work. `public_repositories: false`, one pool per runner group,
-capacity budgets, task/shard isolation and five-minute ordinary-CI job limits
-remain unchanged. Deployment service bounds come from the separate core
-contract and do not extend ordinary-CI jobs. The deployer receives no deploy-ref
-write credential. Any future writer must use a separate reviewed authority.
+privileged work. The deployer receives no deploy-ref write credential.
+Any future writer needs separate authorization.
 
-The fleet schema and validator reject deployer roles, runner groups and routing
-labels declared on deployment host groups, plus host-policy fields and approval
-declarations in inventory. Ordinary-CI pool identifiers are adopter-owned names;
-their spelling cannot register or authorize the standalone deployer. The host
-runtime rejects ordinary GitHub runner state regardless of group or label names.
+Pool and label names cannot authorize the standalone deployer.
 The current deployer also checks unit paths, unit-file inventory and loaded
 units, including vendor, runtime and transient units. Mixed controller, tester,
 status-receiver or runner roles and unavailable inventories fail admission.
 Uncertain operations retain protected guards and journals for operator recovery.
 These engine protections require prepared-host verification before adoption.
-Controller engines
-and reusable workflows still require full immutable SHAs. Mutable deployment
-artifacts are rejected by the pinned host runtime, not by the inventory's image
-repository field. Production inventory still requires `automatic: false` and
-`requires_approval: true`. The reviewed runtime rejects production deployment
-and cleanup, and the installer rejects production rollback even with additional
-production authorization evidence. V2 does not enable those operations.
+The host enforces immutable artifact digests. Production deployment, cleanup
+and rollback remain disabled even with approval evidence.
 
 ## Migration, rollback and acceptance
 

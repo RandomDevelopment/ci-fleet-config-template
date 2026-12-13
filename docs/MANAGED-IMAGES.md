@@ -9,12 +9,10 @@ the authorized rollout. Published template
 
 ## Image identity
 
-`managed_images` keeps the schema-v3 engine, architecture and role scalar map.
-Each full nonzero engine commit maps `amd64` and/or `arm64` to distinct nonzero
-`controller` and `runner` values in `sha256:` form.
-
-The selected runtime source determines their meaning. If that exact source
-advertises `portable_managed_image_ids`, the scalars are original image config
+For each engine commit and architecture, `managed_images` records distinct,
+nonzero `sha256:` IDs for `controller` and `runner`.
+If the selected runtime source advertises
+`portable_managed_image_ids`, these IDs are original image config
 digests. Older sources retain exact opaque local Docker IDs. Do not infer the
 meaning from digest syntax, storage backend or the manager executing the update.
 Do not rewrite historical catalogs. The root installer binds portable config
@@ -39,23 +37,8 @@ field. Follow the pinned engine procedure above when recording build evidence.
 
 ## Fresh configuration
 
-Initialize with the reviewed scalar appropriate to the selected source:
-
-```bash
-./scripts/init.sh \
-  --organization your-org --project your-app \
-  --engine-ref REVIEWED_ENGINE_COMMIT_SHA \
-  --architecture amd64 \
-  --controller-image-digest sha256:REVIEWED_CONTROLLER_SCALAR \
-  --runner-image-digest sha256:REVIEWED_RUNNER_SCALAR
-./scripts/validate.sh --strict
-```
-
-Replace every placeholder. The initializer requires architecture and both
-scalars, validates before atomically replacing its output, and rejects equal,
-zero, malformed or fixture values. It omits optional reporting, network and
-storage policy. An explicit bridge input prints a review-only fragment rather
-than enabling it in `fleet.json`.
+Follow the [first controller instructions](../README.md#install-your-first-ci-controller)
+using the reviewed scalars for the selected source and architecture.
 
 Review and integrate the initial configuration with an empty active evidence
 map and no optional policies. After installing that exact configuration,
@@ -109,11 +92,9 @@ Use actual immediate predecessors throughout the migration:
    pending entries and the sidecar when empty. Resume approved reconciliation,
    verify health and retain a later automatic cycle.
 
-Ordinary image-enforced upgrades also require previously integrated matching
-pending evidence, even with no optional policy. Selection promotes that exact
-record into active evidence and removes it from the pending map. Staging and
-selection cannot share one commit. A true no-op cannot serve as image-free
-manager staging. Image policy cannot be removed after enforcement.
+For a fleet that already enforces images, follow the
+[two-commit upgrade](UPDATING.md#upgrade-an-image-enforced-controller).
+Keep image enforcement in place.
 
 ### Cancel or replace an unused pending target
 

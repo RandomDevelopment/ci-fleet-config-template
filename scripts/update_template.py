@@ -80,16 +80,21 @@ def verify_release(release: dict, expected: str | None = None) -> dict:
     version(tag)
     if release["draft"] or release["prerelease"] or not release.get("published_at"):
         raise ValueError(f"{tag} is not a published stable release")
-    identities = {}
-    for key, label in (
-        ("oid", "Annotated tag object ID"),
-        ("commit", "Template commit"),
-        ("core", "Reviewed ci-fleet commit"),
-    ):
-        matches = re.findall(rf"^- {re.escape(label)}: `([0-9a-f]{{40}})`\s*$", release.get("body") or "", re.M)
-        if len(matches) != 1:
+    lines = (release.get("body") or "").split("\n")
+
+    def identity(label: str) -> str:
+        prefix = f"- {label}:"
+        values = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+        match = re.fullmatch(r" `([0-9a-f]{40})`\s*", values[0]) if len(values) == 1 else None
+        if not match:
             raise ValueError(f"{tag} release notes must name exactly one {label}")
-        identities[key] = matches[0]
+        return match[1]
+
+    identities = {
+        "oid": identity("Annotated tag object ID"),
+        "commit": identity("Template commit"),
+        "core": identity("Reviewed ci-fleet commit"),
+    }
     if expected and identities["oid"] != expected:
         raise ValueError(f"{tag} was rewritten in its release notes")
     if tag == "v1.0.0" and identities["oid"] != INITIAL_OID:
@@ -116,16 +121,11 @@ def verify_release(release: dict, expected: str | None = None) -> dict:
             raise ValueError(f"{tag} has an unsupported compatibility record version")
         boundary = compatibility["deployment_policy_boundary"]
         if boundary["version"] >= 2:
-            body = release.get("body") or ""
-            matches = re.findall(r"^- Reviewed deployer ci-fleet commit: `([0-9a-f]{40})`\s*$",
-                                 body, re.M)
-            if len(matches) != 1 or len(re.findall(r"^- Reviewed deployer ci-fleet commit:", body, re.M)) != 1:
-                raise ValueError(f"{tag} release notes must name exactly one Reviewed deployer ci-fleet commit")
+            identities["deployer_core"] = identity("Reviewed deployer ci-fleet commit")
             deployer = boundary["standalone_deployer"]["reviewed_core"]
             if (deployer["repository"] != "RandomDevelopment/ci-fleet"
-                    or deployer["commit"] != matches[0]):
+                    or deployer["commit"] != identities["deployer_core"]):
                 raise ValueError(f"{tag} reviewed deployer identity differs from the compatibility record")
-            identities["deployer_core"] = matches[0]
         return {"tag": tag, **identities, "compatibility": compatibility}
     finally:
         git("update-ref", "-d", ref)

@@ -283,15 +283,21 @@ class UpdaterTests(unittest.TestCase):
             for field in ("draft", "prerelease"):
                 with self.subTest(field=field), self.assertRaises(ValueError):
                     updater.verify_release({**self.metadata(target), field: True})
-            duplicate = self.metadata(target)
-            duplicate["body"] += f"- Template commit: `{target['commit']}`\n"
-            with self.assertRaises(ValueError):
-                updater.verify_release(duplicate)
             os.chdir(self.template)
             updater.git("tag", "-f", target["tag"], target["commit"])
             os.chdir(self.adopter)
             with self.assertRaisesRegex(ValueError, "annotated tag"):
                 updater.verify_release(self.metadata({**target, "oid": target["commit"]}))
+
+    def test_duplicate_release_identities_include_malformed_values(self) -> None:
+        target = self.release("v1.3.0")
+        with patch.object(updater, "SOURCE", str(self.template)):
+            notes = self.metadata(target)
+            for line in notes["body"].splitlines(keepends=True):
+                label = line.split(":", 1)[0]
+                for extra in (line, f"{label}: invalid\n", f"{label}:\n"):
+                    with self.subTest(extra=extra), self.assertRaises(ValueError):
+                        updater.verify_release({**notes, "body": notes["body"] + extra})
 
     def test_v2_release_requires_exact_deployer_identity_and_v1_still_verifies(self) -> None:
         target = self.release("v1.3.0")
@@ -317,7 +323,12 @@ class UpdaterTests(unittest.TestCase):
             self.write(self.template, "template-compatibility.json", compatibility)
             legacy = self.release("v1.4.0")
             legacy["compatibility"] = compatibility
-            self.assertNotIn("deployer_core", updater.verify_release(self.metadata(legacy)))
+            notes = self.metadata(legacy)
+            notes["body"] = notes["body"].replace("\n", " \r\n")
+            self.assertNotIn("deployer_core", updater.verify_release(notes))
+            notes["body"] += "- Template commit: invalid\n"
+            with self.assertRaises(ValueError):
+                updater.verify_release(notes)
 
     def test_review_gate_fails_closed(self) -> None:
         protection = {"required_pull_request_reviews": {"required_approving_review_count": 1,
