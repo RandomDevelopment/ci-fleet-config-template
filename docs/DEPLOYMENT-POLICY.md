@@ -163,6 +163,23 @@ Keep the volume, mount, proxy and rollback settings in protected host-local
 configuration. Ingress uses the existing broker contract and requires no
 template schema field, initializer setting or automation credential.
 
+## Optional staging deployer observation
+
+The [read-only management view](https://github.com/RandomDevelopment/ci-fleet/blob/357dbe97f24a5bd3b54e7205c2cee1e292ef080d/docs/DEPLOYER-HOST.md#optional-read-only-management-view)
+shows deployment and recovery evidence on a dedicated staging deployer.
+It grants no deployment, approval or recovery authority. Keep observer policy
+on the host. It requires no changes to the fleet schema, desired state,
+initializer, controller capabilities or automation credentials. This guidance
+selects no new controller or deployer baseline.
+
+An authorized adopter needs a supporting installed deployer, a separately
+approved HTTPS gateway and loopback port 80. The gateway authenticates and
+authorizes operators, strips client authentication and identity headers and
+supplies a separate read bearer to the observer. Keep browser traffic on HTTPS.
+Follow the [staging observer procedure](UPDATING.md#staging-deployer-observation)
+for the exact installer revision, disablement order and separate prepared-host
+acceptance.
+
 ## Approval and routing restrictions
 
 The host accepts `manual-exact-head` or `external-exact-head` protected evidence,

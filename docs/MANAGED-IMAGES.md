@@ -136,6 +136,12 @@ to make a stale pending target disappear.
 
 ## Failure, removal and rollback
 
+For an installed drained controller whose last-known-good record already
+matches the baseline, [explicit same-policy drained recovery](UPDATING.md#explicit-same-policy-drained-recovery)
+can add reviewed `managed_images` for the unchanged runtime engine. It cannot
+replace existing image identities. An image-free baseline still needs a matching
+protected activation checkpoint for rollback.
+
 An installed portable image binding and an approved runtime do not update an
 older last-known-good configuration automatically. The separately gated
 [installed-baseline acceptance guidance](UPDATING.md#accepting-a-verified-installed-recovery-baseline)

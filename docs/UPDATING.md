@@ -471,6 +471,78 @@ isolated machine for candidate code and verify actual-host admission separately
 through the authorized reviewed rollout. Live workers are never candidate-engine
 test machines.
 
+## Explicit same-policy drained recovery
+
+Use the installed manager to apply one reviewed configuration commit to an
+already installed drained controller. This runs the installer even for the
+installed commit. To verify the installed policy and update its recovery
+record from a separate reviewed checkout without installing, see
+[installed-baseline acceptance](#accepting-a-verified-installed-recovery-baseline).
+
+Older pinned managers, including the old `312` manager, lack this mode.
+After independent review and isolated validation, use the authorized
+[manager upgrade procedure](#engine-manager-upgrades-and-recovery-outcomes)
+to stage a supporting manager with compatible runtime and checkpoint recovery.
+Selecting candidate source does not upgrade the executing manager.
+
+Check the [allowed scope](https://github.com/RandomDevelopment/ci-fleet/blob/e61831c72787df57e76db3030ab7bb0b0986d369/docs/EXPLICIT-DRAINED-RECOVERY.md#allowed-scope)
+before proceeding. Installed metadata, the installed configuration and the
+candidate must identify the same drained controller. The existing last known
+good (LKG) record must identify that installed drained baseline. Never invent
+or edit recovery metadata to qualify.
+
+- Preserve the entire controller and fleet policy, including configured minimum
+  and maximum capacity, resources, pool budget, routing, network, reporting
+  and organization policy. The engine repository and full ref must match both
+  the installation and the current runtime.
+- The only permitted addition is reviewed `managed_images` for that unchanged
+  engine. Preserve existing identities. An image-free baseline needs a matching
+  protected activation checkpoint. Approval, required checks, strict validation,
+  secret scanning and image publication checks still apply.
+
+Run the installed manager's mutating command. Replace `FULL_LOWERCASE_40_SHA`
+with the reviewed configuration commit's full lowercase 40-hex SHA.
+
+```bash
+sudo /opt/ci-fleet/manager/current/scripts/remote-reconcile.sh --ref FULL_LOWERCASE_40_SHA
+```
+
+The manager rejects symbolic, abbreviated, uppercase, malformed, missing or
+duplicate refs. Do not combine `--ref` with `--check-only`, `--installed-ref`,
+`--no-op` or `--accept-installed`. The default branch stays unchanged and the
+normal timer continues to follow it. `--installed-ref` remains check-only.
+
+Follow the [validation and recovery procedure](https://github.com/RandomDevelopment/ci-fleet/blob/e61831c72787df57e76db3030ab7bb0b0986d369/docs/EXPLICIT-DRAINED-RECOVERY.md#validation-failure-and-recovery).
+Success requires an `applied` installer receipt, verified installed and runtime
+identities and a verified LKG write and readback. Each full health probe
+must produce a fresh report whose status matches the process exit code.
+Require drained state and either `maintenance` with exit 0 or `warning` with
+exit 1. Missing, stale or inconsistent evidence cannot establish success.
+
+Policy denial or failure before the transaction leaves the accepted LKG intact
+and applies no fallback. Unknown or unverified installer outcomes remain
+failures. If final health rejects the candidate or LKG persistence fails,
+the manager attempts to restore only the verified same-engine drained baseline.
+A failed LKG write never counts as success.
+
+1. If candidate LKG persistence fails, the manager must restore and read back
+   the retained trusted baseline record before the installer's live approval
+   and checkpoint checks.
+2. After restoring the baseline and before the rollback health probe, the
+   manager must write and read back a nonterminal record for this transaction.
+   It must identify the rejected desired commit and the restored applied commit.
+   Keep the last-success timestamp unchanged and independent host-health checks
+   running.
+3. Ordinary health treats both `rolled_back` and `failed` as critical. The
+   manager must write and read back `rolled_back` before reporting completion.
+   If that fails, it tries one checked `failed` record with both identities.
+   If it cannot verify that record either, it stops for operator intervention
+   without reporting completion. State may still be nonterminal. Readback
+   cannot guarantee persistence through power loss.
+
+Inspect protected reconciliation state and installer diagnostics after every
+failure. Keep the controller drained. Recovery never authorizes admission.
+
 ## Accepting a verified installed recovery baseline
 
 The supporting reconciliation source is merged ci-fleet
@@ -593,6 +665,103 @@ phase and reason together with its service journal. The 80% disk admission gate
 and retry behavior remain unchanged. These observations authorize no cleanup
 or gate bypass. Engine merge, template publication, private engine promotion
 and separately authorized host acceptance are distinct milestones.
+
+### Worker diagnostics
+
+Durable worker diagnostics became available in ci-fleet
+`326d4f05355fb74e2ffec10a48e8eb5b727052e6`. If you already run the optional
+worker observer, use a [reviewed engine promotion](#upgrade-an-image-enforced-controller)
+and retain its approved HTTPS gateway. The view uses the existing
+`endpoint_observation_ui` capability. It requires no schema, initializer or
+policy validation changes, no new capability field and no data migration.
+
+This template's validator rejects `endpoint_ui`
+and rejects `endpoint_observation_ui` in both active and pending evidence.
+Before enabling the observer for the first time, adopt independently reviewed
+schema and validator support. Follow the
+[observer setup procedure](https://github.com/RandomDevelopment/ci-fleet/blob/326d4f05355fb74e2ffec10a48e8eb5b727052e6/docs/WORKER-VIEWS.md#enable-and-check-the-observer)
+to verify the image-enforced runtime and integrate its capability evidence.
+Prepare the separately approved HTTPS gateway and enable the observer in a
+later reviewed commit. Verify activation and recovery on the authorized worker.
+
+Open **Worker diagnostics** in Health or Configuration to
+[diagnose a worker failure](https://github.com/RandomDevelopment/ci-fleet/blob/326d4f05355fb74e2ffec10a48e8eb5b727052e6/docs/WORKER-VIEWS.md#diagnose-a-worker-failure).
+Expand the code and check its evidence time, freshness, phase and recovery.
+A recent publication can still describe an old failure. Read the attempt
+state and transaction outcome even when the timer is active and systemd shows
+`success` for a retryable exit.
+
+- A pre-transaction rejection gives the known reason. A verified rollback
+  confirms restoration and prior-runtime health. For an unverified rollback,
+  preserve the checkpoint even if the applied revision is unknown. A missing
+  outcome stays unknown. An interrupted attempt can still show as in progress.
+- In Configuration, compare the applied configuration and engine with the
+  selected runtime, manager selection, controller process's runtime report
+  and observed container image revision. Staging can advance the manager
+  alone. Docker can still observe a restarting container when the controller
+  cannot report. Image metadata alone cannot verify reviewed image content.
+
+Before [sharing a diagnostic export](https://github.com/RandomDevelopment/ci-fleet/blob/326d4f05355fb74e2ffec10a48e8eb5b727052e6/docs/WORKER-VIEWS.md#share-a-diagnostic-export),
+inspect the exact JSON in **Preview diagnostic export**, then select
+**Download preview JSON**. The export includes retained failure codes, evidence
+times, reconciliation and systemd outcomes and revision observations. It omits
+credentials, environment values, private URLs, source files, command lines,
+resource names, job identities and logs.
+
+### Live runner-group admission
+
+Before reporting consumer readiness, follow the [read-only admission guide](https://github.com/RandomDevelopment/ci-fleet/blob/3796ca7177ba9c2debd96808f35bf3dfd3363d41/docs/RUNNER-GROUP-ADMISSION.md).
+Use that reviewed engine checkout on a separately authorized operator machine.
+The ordinary-CI baseline lacks the command. The observer runs independently
+of fleet hosts and needs no controller upgrade, capability staging or schema
+migration. Use a separate credential with read access to the organization's
+**Self-hosted runners** permission and visibility into the group's entire
+repository selection. Filtered access cannot prove a match.
+Reading jobs requires **Actions** read permission on the consumer repository.
+
+Use the approved configuration commit and pool with the numeric group ID from
+organization enrollment. Replace the fictional inputs in both examples.
+
+```bash
+python3 -B scripts/observe_admission.py admission \
+  --config-repo /path/to/reviewed-config \
+  --commit 1111111111111111111111111111111111111111 \
+  --pool example-pool --group-id 17
+```
+
+Require the organization's own non-default group with the reviewed ID and name,
+`selected` visibility, `public_repositories: false`, the exact nonempty reviewed
+repository allowlist and no selected-workflow restriction.
+
+| Result | Interpretation |
+| --- | --- |
+| `match` | The complete read agreed with the reviewed pool at observation time. Repeat it after any known policy change. |
+| `mismatch` | The read proved an identity or policy difference. Investigate missing or extra repositories without widening access. |
+| `stale` | A previous observation has reached five minutes of age. Obtain a fresh read. |
+| `unavailable` | The observer could not verify policy, for example after a permission error or incomplete pagination. Keep prior results as history only. |
+
+For an older unassigned job, read its exact run attempt. With separate
+authorization, run one harmless probe in the same consumer through an existing
+workflow with equivalent routing and eligibility. Read each job with its own
+run ID, attempt and job ID.
+
+```bash
+python3 -B scripts/observe_admission.py job \
+  --repository example-org/example-app --label docker-ci \
+  --run 31 --attempt 2 --job-id 41 --group-id 17
+```
+
+Compare the workflow path and ref, source commit, full `runs-on` expression
+and any approval or prerequisite differences. Verify group and runner
+assignment, start, completion and outcome for each attempt. A skipped or
+cancelled job can have a conclusion without ever running.
+
+Record local `CHECK_OK`, the live policy result, the listener's last successful
+poll and demand for the intended scale set, and GitHub job progress with their
+own timestamps. An unassigned job cannot show whether the listener received
+an offer. A successful probe proves only its own path. Leave the older delay
+unexplained unless independent evidence establishes the cause. Retry, restart
+or policy changes need separate authorization.
 
 ### Sampled disk-pressure admission and readiness
 
@@ -1165,6 +1334,40 @@ Fictional configuration checks cannot establish those results. Template
 publication, adopter core promotion and host cutover each require separate
 authorization.
 
+### Staging deployer observation
+
+For the optional [read-only staging view](DEPLOYMENT-POLICY.md#optional-staging-deployer-observation),
+verify that the installed deployer supports the observer lifecycle. If needed,
+review and promote a supporting deployer core separately.
+Obtain separate host authorization and prepare the approved HTTPS gateway,
+dedicated read bearer and loopback port 80 as described in the
+[observer runbook](https://github.com/RandomDevelopment/ci-fleet/blob/357dbe97f24a5bd3b54e7205c2cee1e292ef080d/docs/DEPLOYER-HOST.md#optional-read-only-management-view).
+Verify that the reviewed checkout exactly matches the installed deployer
+revision before enabling observation from that checkout.
+
+```bash
+ref=$(git rev-parse HEAD)
+sudo ./scripts/install-deployer.sh --enable-observer --ref "$ref"
+```
+
+If enablement fails, the observer may already be listening. Retry with the
+same checkout or disable it before uninstalling.
+
+Prepared-host acceptance is separate. Verify gateway authentication and bypass
+resistance, port conflicts, the systemd sandbox and reboot behavior, and what
+the view reports during outages and interrupted operations.
+
+Before uninstalling, rolling back to an older installer or a core without the
+observer lifecycle, or replacing the observer package, disable observation
+from the checkout that installed the observer.
+
+```bash
+sudo ./scripts/install-deployer.sh --disable-observer
+```
+
+Disablement removes the observer units, package and export. The operator
+retains responsibility for the host-local gateway policy and read bearer.
+
 ### Roll back boundary adoption
 
 Before any host activation, restore the previously reviewed v1 template files
@@ -1175,7 +1378,8 @@ and all checks still required by the current policy again. No host rollback is n
 when adoption never activated a host.
 
 After authorized staging activation, reverting Git does not undo host policy or
-an application deployment. An authorized operator must resolve any active or
+an application deployment. Check the [observer disablement requirements](#staging-deployer-observation)
+before rollback or uninstall. An authorized operator must resolve any active or
 uncertain operation through protected journals, drain the deployer, and use
 the pinned installer's `--rollback` for its retained compatible last-known-good
 policy. Restore the prior reviewed host policy, approval and checkpoint evidence
