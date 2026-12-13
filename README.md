@@ -81,10 +81,13 @@ Before starting, prepare:
    Run the engine installer with `--install`, your repository and controller
    ID, and the full reviewed configuration commit as `--ref`. Repeat with
    `--check` against the same commit and require `CHECK_OK`.
-5. Run an ordinary CI job from the authorized project through its runner
-   group. The first install is verified when the complete suite passes on
-   the installed configuration commit, the host reports `CHECK_OK`, and
-   the job completes on an ephemeral runner in the intended group.
+5. Before reporting consumer readiness, [check live runner-group admission](docs/UPDATING.md#live-runner-group-admission)
+   from a separately authorized operator machine. Require a fresh `match`
+   for the reviewed pool and the group's exact repository selection. Run a
+   controlled ordinary CI job from the authorized project and verify that it
+   starts and completes on an ephemeral runner in the intended group.
+   Require the complete suite to pass on the installed commit. Record local
+   `CHECK_OK`, listener observations, group policy and job progress separately.
 
 If you later adopt an engine with sampled disk admission, check its local
 readiness after bootstrap and verify storage headroom in a separate native
@@ -128,7 +131,7 @@ for repository rules and use the guide for the task below.
 | --- | --- |
 | Run your first CI job | [Fresh install](#install-your-first-ci-controller) and the [pinned first fleet job quickstart](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/QUICKSTART.md) |
 | Prepare your first staging deploy | [Pinned first staging quickstart](https://github.com/RandomDevelopment/ci-fleet/blob/587dee67c792aa51526f4059829fef9f6c3ca932/docs/STAGING-QUICKSTART.md) for separately authorized staging |
-| Upgrade an existing private repository or controller | [Upgrade guide by installed baseline](docs/UPDATING.md#start-from-your-baseline) |
+| Upgrade an existing private repository or controller | [Upgrade guide by installed baseline](docs/UPDATING.md#start-from-your-baseline) and [worker diagnostics for observer adopters](docs/UPDATING.md#worker-diagnostics) |
 | Validate a committed configuration | [Complete local validation](docs/LOCAL-VALIDATION.md) |
 | Add deployment inventory | [Deployment policy](docs/DEPLOYMENT-POLICY.md) |
 | Check disk admission after a supported install or upgrade | [Disk-pressure admission and readiness](docs/UPDATING.md#sampled-disk-pressure-admission-and-readiness) |
