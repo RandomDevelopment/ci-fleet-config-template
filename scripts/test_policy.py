@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import copy
+import ipaddress
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -15,7 +17,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_core_compatibility import is_upstream_repository, prepare_compatibility_inputs, verify_deployer_contract, main as compatibility_main
-from validate import Validation, load_json, scan_secret_material, scan_tree_path_list, validate_config, validate_docker_network_policy, validate_rollout_evidence, validate_transition
+from validate import RFC_5737_NETWORKS, Validation, load_json, scan_secret_material, scan_tree_path_list, validate_config, validate_docker_network_policy, validate_rollout_evidence, validate_transition
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,11 +80,24 @@ def documented_artifact_errors(root: Path) -> list[str]:
         r"THIRD_PARTY_NOTICES\.md|LICENSE|TEMPLATE_RELEASE)"
     )
     errors = []
-    for document in ("README.md", "docs/UPDATING.md", "docs/DEPLOYMENT-POLICY.md", "docs/RELEASE.md", "docs/MANAGED-IMAGES.md", "docs/APT-CACHE.md", "docs/LOCAL-VALIDATION.md", "SECURITY.md"):
-        text = (root / document).read_text(encoding="utf-8")
+    for path in (*root.glob("*.md"), *root.glob("docs/*.md")):
+        document = path.relative_to(root)
+        text = path.read_text(encoding="utf-8")
         for relative in token.findall(text):
             if relative not in allowed_external and not (root / relative).is_file():
                 errors.append(f"{document}: documented path does not exist: {relative}")
+        for link in re.findall(r"\]\(([^)\s]+)\)", text):
+            if ":" in link:
+                continue
+            relative, _, fragment = link.partition("#")
+            target = (path.parent / relative if relative else path).resolve()
+            if target.is_relative_to(root.resolve()) and target.is_file():
+                if not fragment:
+                    continue
+                headings = re.findall(r"^#+ (.+)$", target.read_text(encoding="utf-8"), re.M)
+                if any(re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") == fragment for h in headings):
+                    continue
+            errors.append(f"{document}: broken link: {link}")
     return sorted(set(errors))
 
 
@@ -93,9 +108,9 @@ def superseded_engine_doc_links(root: Path) -> list[str]:
     documentation_pins = record.get("documentation_pins", {"later_commits": []})
     later_commits = documentation_pins.get("later_commits") if isinstance(documentation_pins, dict) else None
     if not isinstance(later_commits, list) or any(
-        not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)
+        not isinstance(commit, str) or not re.fullmatch(r"(?!0{40}$)[0-9a-f]{40}", commit)
         for commit in later_commits
-    ) or later_commits != sorted(later_commits) or {ordinary_pin, deployer_pin}.intersection(later_commits):
+    ) or later_commits != sorted(set(later_commits)) or {ordinary_pin, deployer_pin}.intersection(later_commits):
         return ["template-compatibility.json documentation_pins.later_commits must be a sorted list "
                 "of full lowercase commit SHAs disjoint from both reviewed core pins"]
 
@@ -105,7 +120,7 @@ def superseded_engine_doc_links(root: Path) -> list[str]:
         "docs/MANAGED-IMAGES.md", "docs/APT-CACHE.md", "docs/LOCAL-VALIDATION.md", "SECURITY.md",
         *deployer_docs,
     )
-    link = re.compile(r"https?://github\.com/RandomDevelopment/ci-fleet/blob/([0-9a-fA-F]{40})/([^#?\s<>()\"'`]+)")
+    link = re.compile(r"https?://github\.com/RandomDevelopment/ci-fleet/(?:blob|tree)/([^/#?\s<>()\"'`]+)/?([^#?\s<>()\"'`]*)")
     errors = []
     for document in documents:
         path = root / document
@@ -118,7 +133,7 @@ def superseded_engine_doc_links(root: Path) -> list[str]:
                 pin = deployer_pin
                 key = f"deployment_policy_boundary.standalone_deployer.{key}"
             if commit != pin and commit not in later_commits:
-                errors.append(f"{document}: ci-fleet {target} is linked at {commit[:8]}…; "
+                errors.append(f"{document}: ci-fleet {target or '/'} is linked at {commit[:8]}…; "
                               f"use {pin[:8]}… from template-compatibility.json {key}")
     return sorted(set(errors))
 
@@ -978,6 +993,10 @@ class PolicyTests(unittest.TestCase):
 
     def test_bridge_review_example_is_valid_only_before_strict_operational_adoption(self) -> None:
         policy = json.loads((ROOT / "examples" / "docker-network-policy.json").read_text())
+        networks = [ipaddress.ip_network(pool["base"]) for pool in policy["default_address_pools"]]
+        networks.append(ipaddress.ip_interface(policy["default_bridge_cidr"]).network)
+        for network in networks:
+            self.assertTrue(any(network.subnet_of(block) for block in RFC_5737_NETWORKS), network)
         validation = Validation()
         validate_docker_network_policy(policy, "docker_network_policy", 1, validation)
         self.assertEqual(validation.errors, [])
@@ -2226,10 +2245,13 @@ class PolicyTests(unittest.TestCase):
             copy = Path(directory) / "standalone"
             shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"))
             with (copy / "README.md").open("a", encoding="utf-8") as readme:
-                readme.write("\nRun `python3 scripts/missing-required.py`.\n")
+                readme.write("\nRun `python3 scripts/missing-required.py`.\n"
+                             "[Missing](docs/missing.md) [Bad section](docs/UPDATING.md#gone)\n")
             self.assertEqual(
                 documented_artifact_errors(copy),
-                ["README.md: documented path does not exist: scripts/missing-required.py"],
+                ["README.md: broken link: docs/UPDATING.md#gone",
+                 "README.md: broken link: docs/missing.md",
+                 "README.md: documented path does not exist: scripts/missing-required.py"],
             )
 
     def test_engine_doc_links_use_reviewed_pins(self) -> None:
@@ -2238,11 +2260,14 @@ class PolicyTests(unittest.TestCase):
             fixture = Path(directory) / "standalone"
             shutil.copytree(ROOT, fixture, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"))
             with (fixture / "README.md").open("a", encoding="utf-8") as readme:
+                readme.write("[Unpinned](https://github.com/RandomDevelopment/ci-fleet/tree/main)\n")
                 readme.write("\n[Capacity telemetry](https://github.com/RandomDevelopment/ci-fleet/blob/"
                              "09cfc64044dfc72e6edb9269090286b4a20fd0a3/docs/CAPACITY-TELEMETRY.md)\n")
             self.assertEqual(
                 superseded_engine_doc_links(fixture),
-                ["README.md: ci-fleet docs/CAPACITY-TELEMETRY.md is linked at 09cfc640…; "
+                ["README.md: ci-fleet / is linked at main…; "
+                 "use 840fb9be… from template-compatibility.json reviewed_core.commit",
+                 "README.md: ci-fleet docs/CAPACITY-TELEMETRY.md is linked at 09cfc640…; "
                  "use 840fb9be… from template-compatibility.json reviewed_core.commit"],
             )
 
@@ -2320,15 +2345,30 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("grep -F 'reviewed operational Docker pool CIDR'", configuration)
         self.assertNotIn("documentation configuration unexpectedly passed strict validation", configuration)
 
-    def test_documentation_names_the_narrow_docker_pool_address_exception(self) -> None:
-        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    def test_documented_first_install_generates_strict_configuration(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        initializer = (ROOT / "scripts" / "init.py").read_text(encoding="utf-8")
-        for text in (agents, readme):
-            self.assertIn("default_address_pools[].base", text)
-            self.assertIn("default_bridge_cidr", text)
-        self.assertIn("review controller capacity", initializer)
-        self.assertNotIn("replace the RFC 5737 Docker pool", initializer)
+        command = readme.split("```bash\n", 1)[1].split("```", 1)[0].replace("\\\n", " ")
+        args = shlex.split(command)
+        self.assertEqual(args[0], "./scripts/init.sh")
+        values = {"sha256:REVIEWED_CONTROLLER_SCALAR": IMAGE_ARGS[3],
+                  "sha256:REVIEWED_RUNNER_SCALAR": IMAGE_ARGS[5]}
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "fleet.json"
+            subprocess.run([str(ROOT / args[0]), *(values.get(arg, arg) for arg in args[1:]),
+                            "--output", str(output)], check=True, stdout=subprocess.DEVNULL)
+            config = json.loads(output.read_text())
+        self.assertEqual(errors_for(config, strict=True), [])
+        record = json.loads((ROOT / "template-compatibility.json").read_text())
+        self.assertEqual(first_controller(config)["engine_ref"], record["reviewed_core"]["commit"])
+
+    def test_workflows_pin_external_actions_and_reusable_workflows(self) -> None:
+        for path in (ROOT / ".github/workflows").glob("*.y*ml"):
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                match = re.match(r"""^\s*(?:-\s*)?["']?uses["']?:\s*([^#]*)""", line)
+                if match:
+                    ref = match[1].strip().strip("\"'")
+                    if not ref.startswith("./"):
+                        self.assertRegex(ref, r"^[^\s@]+@(?!0{40}$)[0-9a-f]{40}$", f"{path.name}:{number}")
 
     def test_release_update_test_executes_recorded_tag_rewrite_refusal(self) -> None:
         release_test = (ROOT / "scripts" / "test_release_update.py").read_text(encoding="utf-8")

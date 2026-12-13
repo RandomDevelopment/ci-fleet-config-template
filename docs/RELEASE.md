@@ -34,12 +34,10 @@ the reviewed cancellation contract. Standalone network/type and disabled-storage
 safety checks remain in force.
 Maintenance sequencing, preserved legacy idle blockers, strict admitted accounting
 and actual scheduled reclamation acceptance are part of the prepared handoff.
-The updater treats changed image-identity semantics as manual migration. The
-engine, actual template revision and adopter import must pass their own gates
-before deployment; an issue or preparation commit is not adoption.
+Complete engine acceptance, template review and adopter import before deployment.
 
-The updater treats a managed-image policy change as manual migration even
-without a schema-version bump. Current examples use the new engine pin with
+Changes to managed-image policy or identity semantics require manual migration
+even within schema v3. Current examples use the new engine pin with
 fictional image scalars and omit unstaged optional policies. APT-cache adoption is
 host-local and optional. See [managed images](MANAGED-IMAGES.md),
 [APT cache](APT-CACHE.md) and [updating](UPDATING.md).
@@ -444,9 +442,9 @@ For a future, separately authorized release:
    The ordinary-CI core commit must match top-level `reviewed_core` in
    `template-compatibility.json` at the release commit. The deployer line must
    match `deployment_policy_boundary.standalone_deployer.reviewed_core` and
-   use a full lowercase 40-hex commit. The updater rejects missing, duplicate,
-   malformed or mismatched deployer identities. Published boundary-v1 releases
-   retain their original three identity lines and require no new field.
+   use a full lowercase 40-hex commit. Publish each required label once.
+   A second declaration with an invalid value also blocks the update.
+   Boundary-v1 releases retain their original three identity lines.
    The tag must directly name the template commit, rather than another tag.
    Stable tags use `vMAJOR.MINOR.PATCH` with no leading zeroes. The updater
    ignores draft releases and prereleases.

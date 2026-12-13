@@ -267,63 +267,9 @@ approval remain separate steps.
 
 ## Local validation and hosted cutover
 
-Complete local validation needs no GitHub Actions execution or hosted allowance.
-Use the [complete command](LOCAL-VALIDATION.md) from a clean independently
-reviewed template checkout with a separately pinned engine validator. Commit
-the reviewed update first, then validate the exact source/base identities. Keep
-the full logs and result in a new directory outside every Git worktree and Git
-storage path. Ignored directories within source, suite or engine repositories,
-including subdirectories and symlink aliases, are rejected before output
-creation. Changing a source, base, reviewed head, suite or engine-policy identity
-requires another run.
-The pinned suite owns the required policy, updater, release, harness and workflow test
-inventories. Candidate programs, workflows and upstream release/setup documents
-are inputs to those trusted tests. Candidate-added IDs run afterward as
-supplemental coverage and cannot replace required definitions. The mapped
-runner requires unique planned IDs and matching execution counts. Actual skips
-fail validation. An absent optional
-workflow receives a pinned local-availability check; initialized adopters also
-retain the complete trusted public workflow corpus. Review candidate-added
-tests with the other candidate programs before execution.
-Pinned caller, executor-binding and candidate-runner definitions exercise the candidate
-harness programs once in both modes. The outer driver, installed core executor
-and runner self-test workflow resources remain trusted; removed candidate workflows stay
-absent.
-Adopter policy, updater and release-update stages run their complete public and
-candidate checks concurrently in separate fixtures through the pinned runner.
-Stages remain sequential, and either failure fails the stage. Ordered combined
-logs include output through supervised cleanup, even after cancellation or timeout;
-child logs are temporary scratch inputs to the authoritative combined log.
-Run under operator supervision on a disposable Linux execution machine with
-systemd 255 or newer, cgroup v2, Python 3.11 or newer and the exact shared
-executor installed through the preparation command in the local-validation guide.
-Run the trusted launcher as root; ordinary stages run unprivileged with
-read-only trusted inputs.
-The suite verifies its seeds and fresh source, engine-policy and trusted-suite
-checkouts for each stage. Initial SHA-only fetches include the selected ancestry
-without unrelated branches or tags. Effective origin/main metadata is fixed
-before seed manifests; stages receive independent copies preserving modes and
-symlinks, without hardlinks or repeated fetches. Pre/post manifest checks and
-complete cleanup remain in force. Git identity checks read stored
-objects with replacement refs and grafts disabled. Orchestration and stage environments filter all
-inherited or supplied `GIT_*` settings, then apply fixed trusted controls.
-Nested updater fixtures retain their deliberate private-index override.
-Each command uses the shared systemd executor. PID 1 owns its cgroup and
-cleanup deadline, including `setsid`, double-fork and cleanup-helper children.
-A missing manager receipt, forced termination or incomplete cgroup cleanup
-fails validation. See [cleanup limits](LOCAL-VALIDATION.md#results-failures-and-cleanup)
-for manager failures and lost workers. Export one verified result bundle to
-durable storage before discarding the worker. Keep signing separate and do not
-claim a sandbox against hostile root fixtures or same-stage transient tampering.
-
-The development ordinary-CI compatibility pin is
-`840fb9be8a1c69404a5eebcf17855eff13c6c928`. Public examples use that engine
-with fictional image scalars. Immutable release records remain unchanged. The local-evidence contract merged
-through [ci-fleet PR #137](https://github.com/RandomDevelopment/ci-fleet/pull/137)
-at `67beabbddaad73c19f15bc3baa227779bc88dc96`, with
-[complete engine validation outside Actions](https://github.com/RandomDevelopment/ci-fleet/issues/135#issuecomment-6200457374).
-This template now targets that newer engine contract. The independently pinned
-complete suite and signed host acceptance remain separate requirements.
+Commit the reviewed change, then follow the [complete validation procedure](LOCAL-VALIDATION.md#run-the-complete-suite).
+Review candidate code and tests before execution. Export the verified result
+bundle before discarding the worker. Keep the signing authority separate.
 
 For an existing repository, migrate in this order:
 
@@ -358,23 +304,8 @@ For an existing repository, migrate in this order:
    missing or skipped required check to pass, and do not bypass a still-active
    gate. Opting into hosted convenience alone creates no required check.
 
-Repository Actions variables control only the optional configuration workflow.
-Set `CI_FLEET_HOSTED_VALIDATION=true` and independently pin both
-`CI_FLEET_VALIDATOR_REVISION` and `CI_FLEET_SUITE_REVISION` to opt in.
-The engine pin selects the validator; the compatible suite pin selects a full
-reviewed commit in the fixed public `RandomDevelopment/ci-fleet-config-template`
-repository. The workflow executes that trusted suite with the separate
-candidate checkout as its source input. Missing or malformed pins fail before
-checkout. Set the flag to `false`, delete it, or remove
-`.github/workflows/validate.yml` to stop hosted execution after any
-necessary policy migration. Description-only PR edits start no validation job.
-Title-only edits use the five-minute `hosted-title-validation` check; base-branch
-edits still run the complete suite. A title-only check provides no full-suite
-result. Use an independently reviewed suite pin compatible with this workflow;
-older pinned workflow tests enforce the older contract.
-A repository may explicitly retain hosted evidence
-as an additional requirement. Existing policy-v1 hosts continue needing Actions
-until an authorized compatible policy-v2 migration.
+Use the [hosted setup and removal instructions](LOCAL-VALIDATION.md#optional-hosted-convenience).
+Policy-v1 hosts still require Actions until an authorized migration.
 
 Before cutover, retain the reviewed workflow, validator/suite identities,
 host-local policy and checkpoint or documented reinstall procedure appropriate
@@ -607,31 +538,12 @@ The reviewed [upgrade and reconciliation contract](https://github.com/RandomDeve
 documents the installer and result handling. Ordinary upgrades use the reviewed
 installer's `--upgrade` with the exact configuration SHA. Upgrades introducing
 managed image enforcement require the separate
-[manager bootstrap procedure](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/MANAGED-IMAGES.md#staged-desired-state-rollout):
-
-Follow the complete [managed-image migration](MANAGED-IMAGES.md). Prepare explicit
-incumbent records from observed runtime activation and exact source review, then
-integrate reviewed target pending records without changing the fleet. Every
-controller needs predecessor target evidence, even without optional blocks.
-Retain active and pending records through image-free manager staging and later
-image-policy introduction. Promote matching evidence only after runtime verification
-in a fleet-unchanged revision. Ordinary image-enforced selection also promotes
-matching previously integrated target evidence and removes the pending record.
-
-The selected runtime source chooses original config-digest semantics when it
-advertises `portable_managed_image_ids`; older scalars remain opaque Docker IDs.
-The executing manager and digest syntax cannot choose those semantics. Keep
-runtime IDs and protected proof outside configuration Git. Retain compatible
-incumbent source and exact legacy image objects for preparation and rollback.
-
-The unused-pending cancellation route is described in
-[managed images](MANAGED-IMAGES.md#cancel-or-replace-an-unused-pending-target).
-Use supporting independently pinned trusted policy. Do not replace a stale target by
-changing the predecessor, rewriting active evidence or combining retargeting with
-selection. Current capability booleans remain typed and target validation stays
-mandatory. Manager staging is an operational step and must wait for the actual
-template and adopter repository gates below. It cannot use a live worker as a
-candidate test machine.
+[manager bootstrap procedure](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/MANAGED-IMAGES.md#staged-desired-state-rollout).
+Follow the [image-free migration](MANAGED-IMAGES.md#upgrade-an-image-free-adopter)
+or the [image-enforced upgrade](#upgrade-an-image-enforced-controller)
+for your actual predecessor. Retain compatible incumbent source and exact
+legacy image objects for rollback. To change an unused pending target,
+follow the [separate evidence procedure](MANAGED-IMAGES.md#cancel-or-replace-an-unused-pending-target).
 
 The reviewed [rejection and recovery runbook](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/DESIRED-STATE.md#rejected-upgrades-and-uncertain-recovery)
 distinguishes these outcomes:
@@ -908,31 +820,23 @@ retry authority remain separate decisions.
 
 ## Optional Docker network and storage policy
 
-The reviewed ordinary-CI compatibility baseline is
-`840fb9be8a1c69404a5eebcf17855eff13c6c928`. These optional schema-v3 fields do
-not change an existing configuration that omits them. The default initializer
-and public fleet examples leave them absent. Full fleet examples use the
-current development baseline with fictional image IDs. Review fragments illustrate syntax without attesting host support.
-See the [review-only network-policy fragment](../examples/docker-network-policy.json).
+Public examples keep both policies disabled. Start with the
+[review-only network fragment](../examples/docker-network-policy.json).
 
 ### Address pools and the default bridge
 
 The [reviewed network contract](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/DESIRED-STATE.md#schema-v3)
-permits `docker_network_policy.default_bridge_cidr`, an IPv4 interface CIDR
-with a usable bridge gateway. Its subnet must not overlap an address pool.
-After network, broadcast and gateway addresses, it must provide at least
-`max_runners + reserve_subnets` container addresses. Address-pool capacity has
-its separate `max_runners * networks_per_runner + reserve_subnets + 1`
-calculation. The reviewed engine must advertise `docker_network_policy_config`
-and `docker_network_policy_adapter`, plus `docker_default_bridge_cidr_config`
-when the bridge field is present.
+requires `docker_network_policy_config` and `docker_network_policy_adapter`.
+A bridge also needs `docker_default_bridge_cidr_config`. Check the proposed
+ranges against real host networks before using the
+[validator](../scripts/validate.py) to check gateway, overlap and capacity.
 
 For first activation, integrate these separately reviewed changes:
 
 1. Select and activate the compatible engine while leaving new policy fields
    absent. First remove existing storage-retention admission and verify
    convergence. Existing active reporting or network fields still require the
-   two integrated next-engine staging/promotion commits described in the README.
+   [two integrated evidence changes](#upgrade-an-image-enforced-controller).
 2. After verifying the exact engine is active, record its per-controller
    `docker_network_policy_config: true` and, for a bridge,
    `docker_default_bridge_cidr_config: true` in active rollout evidence.
@@ -973,28 +877,18 @@ adding this admission in a separate reviewed configuration change:
 "docker_storage_retention": {"exclusive_fleet_daemon": true}
 ```
 
-The object accepts exactly that true-valued key. It has no new rollout-evidence
-flag, and the initializer never emits it. Existing reporting/network evidence
-rules still apply to any engine upgrade. Before admission, inventory the whole
-daemon and establish exclusive disposable ordinary-CI ownership, the compatible
+Inventory the entire daemon before admission. Verify exclusive disposable
+ordinary-CI ownership, the compatible
 credential-free socket proxy, and absence of independent Docker writers.
 Shared application daemons, persistent workloads, remote builders and
 asynchronous orchestrators do not qualify. Unknown or persistent images must
 leave the daemon or carry `io.randomdevelopment.ci-fleet.retention=keep`.
 A project name, age or Docker's reclaimable estimate cannot prove ownership.
 
-With the previous integrated configuration supplied, transition validation
-rejects retention on a new controller or when the predecessor is not `active`
-or `drained`. This applies to retained admission too. The schema and validator
-also reject retention on a currently `disabled` controller. Remove admission
-when disabling. A disabled declaration must first be enabled without
-admission in an earlier integrated change, then its engine and inventory
-verified before a later admission change. An `engine_ref` change requires
-retention admission to be absent from both the previous and current configuration. CI
-supplies that predecessor context. A supplied predecessor must contain a
-`controllers` object. These ordering checks do not prove that the engine is
-active or that daemon inventory is complete; operators must verify both before
-admission.
+Enable a disabled controller without admission first. Verify the engine and
+daemon inventory, then admit retention in a separate integrated change.
+Remove admission when disabling a controller. Before changing engines, remove
+admission in an earlier integrated change and verify convergence.
 
 The cleanup changes merged through engine PR157 use complete container inventory
 independently of image/cache accounting,
@@ -1156,66 +1050,11 @@ targets before mutation or restoration. Omitting the field or using an empty
 list keeps formal-only behavior; older engines reject the field even when
 empty. Remove it before any separately authorized formal-only downgrade.
 
-For the receipt formats below, select a reviewed merged engine that supports
-them. Complete adopter validation and verify compatible recovery before seeking
-separately authorized host acceptance.
-
-The accepted decision is a separate, unedited issue comment from the pinned
-bot. Both formats use the exact opening sentence
-`Codex Review: Didn't find any major issues.` An unversioned comment starts
-with that sentence. A versioned comment starts with the exact header
-`<!-- codex-review-receipt:v1 -->` followed by exactly two newline characters
-before the opening sentence. The verifier accepts the opening sentence on its
-own or with one of these exact suffixes after a single space.
-
-- `What shall we delve into next?`
-- `Keep it up!`
-- `Nice work!`
-- `:tada:`
-- `:rocket:`
-- `Another round soon, please!`
-- `Chef's kiss.`
-- `Breezy!`
-- `Already looking forward to the next diff.`
-- `Delightful!`
-- `You're on a roll.`
-- `Can't wait for the next one!`
-
-The standard `Reviewed commit` field is required, and the optional footer must
-match the contract's integration-help text. The commit must resolve through
-GitHub to the full current PR head. An abbreviated textual match is insufficient.
-Leading text, unknown markers or versions, other suffixes, added findings, and
-warnings reject the receipt.
-
-The clean result must follow any base retargeting, and all review threads must
-be resolved. Newer comments or formal reviews from any pinned Codex identity,
-pending bot reviews, or later `@codex review` and `@codex security review`
-requests invalidate it. Any later comment deletion or an edit that could erase
-a request also needs a fresh clean result. GitHub deletion history must be
-available and completely paginated. Edited decision responses cannot approve;
-editing an older decision after the clean result also invalidates that result.
-Same-second conflicts reject acceptance. Outstanding trusted formal change
-requests continue to block it.
-
-The separate activity dashboard cannot approve. A later refresh is allowed only
-in the exact recognized format, with the `codex-pull-request-review-summary`
-HTML marker, the `Codex Review Summary` heading, its known prose/footer, and a
-table whose columns are `Review`, `Status`, `Commit`, and `Review trigger`.
-Its only row must be the recognized completed code review on the same resolved
-head, timestamped at or after the separate clean response. The trigger must be
-exactly `Manual request`, `PR opened`, or `Draft marked ready`. The relative-time
-label must exactly match its `datetime`. Running, failed, stale, additional or
-unrecognized rows reject the dashboard.
-Use the immutable contract to check the provider's dashboard formatting.
-
-When present, the optional `codex-review-state:v1` HTML marker, including an
-indented marker, must contain exactly the `code_review` and `security_review`
-objects. Each contains exactly `commit_sha`, `status`, `has_any_findings`, and
-`has_unresolved_findings`. Code review must name the full head, have status
-`completed`, and set both finding flags to `false`. The verifier rejects a
-completed summary if either finding flag is `null`. All four security-review
-values must be `null`. Unknown versions, extra fields, security activity or
-inconsistent visible/state evidence fail closed.
+Check the [pinned receipt and dashboard rules](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/CONFIGURATION-APPROVAL.md#optional-codex-clean-reviews)
+against the installed verifier. Require a separate, unedited clean decision
+for the current head after any base change. A dashboard alone cannot approve.
+If subsequent activity invalidates the decision or the verifier cannot check
+its history, obtain a fresh review. Resolve outstanding change requests.
 
 Tree equality, ancestry, independent identity, successful exact-applied-SHA push
 workflow/jobs, trusted baselines, recovery enforcement and API failure behavior
@@ -1450,7 +1289,9 @@ every check still required by the current policy.
 
 `.github/workflows/template-update.yml` checks every Monday and supports manual dispatch. It uses the highest newer stable published release and opens or refreshes one PR on the reserved `automation/template-update` branch. The public template skips this job. Adopters opt in by configuring `TEMPLATE_UPDATER_TOKEN`; without it, scheduled and manual runs exit successfully before checkout and without invoking the updater. No adopter registration is needed.
 
-The updater checks every tag recorded in `TEMPLATE_RELEASE`, plus any pending PR's release identity, against the published release notes and fetched annotated tag object. It verifies the peeled template commit and its reviewed core compatibility record. Boundary-v2 releases also require a distinct `Reviewed deployer ci-fleet commit` line matching the nested deployer core pin; historical boundary-v1 releases retain their original identity contract. A missing release, rewritten tag, ambiguous identity, or malformed baseline stops the job before it pushes changes. New release identities become a shared baseline only after a maintainer reviews and merges the PR. These checks detect rewrites; they do not replace release review or prove authorship through a signature.
+Verify [release identities](RELEASE.md#historical-preparation-and-future-releases)
+before trusting a new baseline. The updater checks pending and recorded
+releases for rewrites. It cannot prove authorship.
 
 Updates use a three-way merge of the recorded template snapshot, the current adopter default branch, and the target snapshot. Fork ancestry is unnecessary. Adopter-only files and nonconflicting local edits survive. `fleet.json`, `engine-rollout-evidence.json`, and `next-engine-rollout-evidence.json` remain byte-for-byte unchanged, including their absence. This preserves fleet settings, engine pins, and the delivery inventory/policy inside `fleet.json`.
 

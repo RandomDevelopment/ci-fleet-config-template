@@ -44,16 +44,9 @@ Never execute candidate scripts on an active fleet host or a machine holding
 the evidence-signing private key. Source programs are proposed code and need
 independent review before execution.
 
-Platform and host admission run before Git inspection, output-directory creation,
-tool probes or candidate execution. The harness rejects standard installed
-fleet or signing-role markers. It checks `ci-fleet`, `ci-fleet-tester`,
-`ci-fleet-deployer`, `ci-fleet-status` and `ci-fleet-signing` under `/etc`,
-`/var/lib` and `/opt`, plus installer and credential metadata directories,
-`/srv/ci-fleet-signing` and standard systemd role/runner markers. An existing
-marker or a symlink, including a broken symlink, fails admission. The check
-reads no signing-key contents and performs no credential scan. Operators must
-identify custom installations separately and still supervise execution on a
-disposable machine with a separate signing authority.
+Check for custom fleet or signing installations before running the suite.
+[Host admission](../scripts/local_validate.py) rejects standard role markers,
+including broken symlinks. It cannot identify every custom installation.
 
 Prepare a clean committed checkout of the reviewed standalone template at
 `/trusted/template` and an independent engine checkout at `/trusted/ci-fleet`.
@@ -77,20 +70,12 @@ work when a prior integrated state exists. The all-zero base has the separate
 meaning below. A syntactically valid engine SHA does not establish that it is
 reviewed or compatible.
 
-Local does not mean air-gapped. Fetching history and the exact-core and external
-deployer compatibility checks can contact public GitHub repositories. A network
-failure fails the affected check. Each compatibility corpus downloads its pinned
-core and deployer inputs once, checks their reviewed hashes, and supplies local
-inputs to its success and rejection subprocesses. Corruption tests use separate
-copies. Stages and public/candidate corpora retain independent fixtures. Repeated
-core-file reads within a process reuse the downloaded bytes; explicit local
-inputs are always read again so corruption remains observable.
+The suite fetches public core and deployer files and verifies their reviewed
+hashes. Allow HTTPS access to GitHub. Network failure fails the check.
 Select an independently reviewed suite that expects the candidate's exact
 deployer pin. Older suites reject the verified-stop pin even though the fleet
 schema and deployment boundary versions are unchanged.
-The suite needs no GitHub Actions event, scheduler or authenticated Actions API.
-Keep credentials and reports outside
-configuration Git.
+Keep credentials and reports outside configuration Git.
 
 ### Native disk-admission acceptance
 
@@ -141,14 +126,8 @@ An ignored artifact directory inside any of these repositories is rejected.
 Subdirectories and symlink aliases do not bypass this boundary. Bare input
 repositories are allowed, but output must remain outside their storage too.
 
-After host admission, preflight resolves the output path and inspects the
-explicit source and policy repositories, the executing suite and the nearest
-existing output ancestor. It checks both Git worktree roots and Git storage
-locations using the shared hardened Git environment described below. Discovery
-also fixes `LC_ALL=C` and `GIT_DISCOVERY_ACROSS_FILESYSTEM=1` and preserves path
-bytes.
-Unexpected Git errors, indeterminate locations and broken `.git` markers fail
-preflight. This inspection finishes before directory or report creation.
+If Git cannot identify the output location, check the enclosing directories
+for broken `.git` markers and run again with a new, external path.
 
 `--repository-name` is the actual operator-selected owner/repository identity,
 not a value inferred from candidate files or its remote. Only
@@ -184,111 +163,22 @@ the actual target/base commit, including when the source comes from a fork.
 For a main-branch push, use the source commit. To validate a PR title locally,
 pass `--pr-title "$PR_TITLE"` as one quoted argument.
 
-The suite runs these named stages:
+Choose a reviewed suite that supports the [managed-image migration](MANAGED-IMAGES.md).
+The engine checks current state. The template checks transitions against the
+committed predecessor, including active and pending evidence. A candidate
+cannot supply its own trusted validator.
 
-| Check | Coverage |
-|---|---|
-| `commits` | Independently pinned engine commit policy |
-| `history-secrets` | Pinned scanner across source and original reviewed histories |
-| `syntax` | Shell and Python syntax |
-| `engine-policy` | Current state against the independent engine validator and schema |
-| `configuration` | Stricter trusted template policy, prior fleet and active/next evidence, reference and multi-host fixtures |
-| `core-compatibility` | Exact reviewed-core comparisons where applicable and mandatory candidate external deployer verification |
-| `initializer` | Initializer success and rejection cases, generated strict configuration and RFC 5737 rejection |
-| `policy` | Standalone forbidden-configuration regressions |
-| `updater` | Updater safety and immutable-release handling |
-| `release-update` | Immutable-release import and fictional adopter fixtures |
-| `harness` | Local execution, failure, identity and optional-workflow regressions |
+The [pinned runner](../scripts/run_candidate_tests.py) runs the trusted
+inventory first. A changed test needs a new ID to run as a supplemental
+case under an older pin. Reusing an ID leaves the pinned definition in effect.
+For adopters, the public fixtures cover upstream comparisons. Candidate
+deployer metadata must still match the independently reviewed deployer.
+An absent optional workflow triggers a local availability check.
 
-The pinned engine checks current state. The independently committed template
-validator enforces the reviewed standalone transition rules and active/next
-evidence, including the standalone next-engine, network and storage safety checks.
-Both checks finish before any candidate initializer or test program executes.
-Fresh initialized adopters need reviewed managed image scalars. Image-free adopter
-staging needs its complete committed predecessor and retained active/next-engine
-evidence; the all-zero no-prior-state sentinel cannot authorize that migration.
-Use a suite that supports [managed-image migration](MANAGED-IMAGES.md), not the
-published `v1.1.0` suite. Required inventories change only through a reviewed
-suite revision; an older trusted corpus is not silently replaced by candidate tests.
-A newer engine with an incompatible fleet contract fails validation; this
-entry point does not waive its schema or promote its revision.
-
-Required policy, updater, release-update, harness and workflow test definitions come
-from the pinned suite for upstream and adopter runs. Upstream runs execute each
-corpus once against candidate programs and workflow inputs in trusted fictional
-fixtures. They also test the candidate's README, AGENTS and LOCAL-VALIDATION,
-UPDATING, RELEASE and DEPLOYMENT-POLICY documents. Public fleet/example fixtures
-remain trusted inputs.
-
-Adopter runs retain the complete trusted public-fixture regressions and the
-candidate-mapped policy, updater, release and workflow checks. The candidate
-policy run excludes only its three upstream-only byte-comparison probes; the
-complete trusted public run covers them. The runner names those probes and
-rejects any actual skipped test. Adopter configuration and customized documents
-do not replace the trusted fictional configuration or public release fixtures.
-
-The workflow corpus reads the candidate workflow. If that optional file is
-absent, a pinned availability test checks the local entry point and the report
-records `hosted-workflow-present: false`. This applicability does not use a
-runtime skip. Adopter runs still execute the full trusted public workflow corpus.
-
-The pinned local-validation, executor-binding and candidate-runner test inventories
-run once against candidate harness programs in both upstream and adopter modes.
-The outer runner comes from the selected trusted suite; the executor is the
-independently selected installed core revision. Candidate harness files are programs under test, never the outer driver.
-Runner self-tests read their workflow content and definitions from the trusted
-fixture root. Those fixture resources do not restore a missing candidate
-workflow or change its availability result.
-
-Adopter policy, updater and release-update stages each run two checks concurrently
-in independent fixture copies. One uses the trusted public suite as its input;
-the other uses candidate programs in derived mode. Both use the pinned runner's
-required test plans and execution counts. The other stages remain sequential,
-and the system manager owns both checks and their descendants.
-Either failure fails the stage. The driver waits for both checks, including after
-a child launch failure, and success requires both named child logs to exist.
-
-The trusted parent freezes command vectors and invocation-private scratch child-log paths
-before candidate execution. After the system manager finishes cleanup, the parent
-assembles command headers, public output, candidate output and driver diagnostics
-in that order, including after failure, cancellation or timeout. Late descendant
-output therefore precedes the final stage-log digest. The combined stage log
-listed in `result.json` is authoritative; child logs are temporary inputs discarded with the worker scratch space.
-Each checkout symlink must resolve within its own worktree and outside `.git`.
-Links into trusted sibling checkouts, external paths or Git metadata fail before
-candidate stages run, even when dangling. Internal worktree links remain valid.
-Complete installed-executor revision, permission and host admission precedes
-Git output discovery and creation. Refusal creates no result directory or report.
-
-Both checks share the existing command timeout. The optional hosted full-suite
-job has the separate budget documented below.
-
-The trusted parent runs candidate-mapped tests in a standard-library process
-worker and requires its normal integer result. An abrupt zero-status exit,
-including `os._exit(0)`, or `SystemExit(0)` fails validation. Systemd continues
-to own command deadlines and descendant cleanup.
-
-Each candidate-mapped required corpus records its planned test IDs. IDs must
-be nonempty and unique, the executed count must match the plan, and actual
-skips fail. After
-the required corpus passes, a differing candidate test file can add test IDs
-as supplemental coverage. Existing IDs keep the pinned definitions. Identical
-test files add no duplicate run. Candidate tests cannot remove the required
-inventory by deleting or neutralizing their own files.
-Ordinary-CI byte comparisons are upstream-only; verification of the candidate's
-external deployer metadata remains mandatory in derived repositories. The
-report's applicability records identify that distinction. Every named stage
-still runs and `expected_skips` remains empty. Missing tools and skipped tests
-fail the suite. Check the exact report before using it as evidence.
-
-The independent engine validator checks current state without applying the
-standalone transition extensions. The independently pinned trusted template
-validator checks transitions against the base, including current and prior
-active evidence and next-engine sidecars. Missing transition support in that
-template validator fails the suite; keep the evidence intact. Trusted engine,
-stricter template and candidate deployer-metadata checks run before any
-candidate initializer or test program. Trusted host acceptance remains gated
-on a supporting merged engine and the separate signing and recovery checks.
+For paired adopter checks, read the combined stage log in the report.
+It includes the public run, candidate run and driver diagnostics after
+cleanup. Both runs must pass. The temporary child logs disappear with the
+worker. Every stage must finish with no skipped tests.
 
 ## Results, failures and cleanup
 
@@ -309,58 +199,11 @@ Do not infer success from the last visible test line. A change to source,
 reviewed head, tree, base, main, PR title, engine policy or suite invalidates prior
 results. Re-run against the new identities.
 
-Before running candidate programs, the harness freezes identities, the stage
-plan and report provenance. It creates separate verified seed checkouts for
-source, engine policy and trusted suite. The orchestrator keeps direct manifests
-of these seeds in memory, including digests of file bytes, entry types and modes,
-symlink targets and `.git` metadata. Git status or index checks alone cannot detect all
-changes, such as assume-unchanged files or edits to `.git/config`.
-
-Initial seeds start as empty Git repositories with `git init --template=`.
-Optional initialization templates, such as sample hooks, are not copied into
-the seeds or their stage copies. Committed files and all generated Git metadata
-remain covered by the same manifests and tamper checks. Source fetches use
-`--no-tags` and explicit source, original reviewed head, main and nonzero base
-SHAs with their complete ancestry. Engine-policy and trusted-suite fetches
-include only their selected commit and its ancestry. Checkouts inherit no
-unrelated branches or tags, and the standalone suite needs no inherited release
-refs. Updater and release-update tests still use their isolated release fixtures.
-Fetches retain received packs with `--keep` instead of unpacking small histories
-into many loose files. This reduces repeated seed-copy and manifest work while
-preserving the selected histories and every verification step.
-
-Before freezing a seed manifest, the harness records the intended source main
-ref and normalizes origins. Suite and public-template source origins name the
-public template; policy and derived-source origins name their own seed paths.
-Each named stage receives independent copies of all three verified seeds,
-including detached HEADs, the declared histories and normalized metadata.
-Copying preserves symlinks and modes without hardlinking files, Git objects or
-indexes to the seed. An existing stage target is rejected. Seeds are verified
-before copying, and each copied target must match the same frozen manifest
-before a candidate command runs. Seeds are never fetched or modified after freezing. This avoids
-repeated Git setup while retaining fresh stages. Metadata such as `FETCH_HEAD`
-may differ from the former repeated-clone implementation; effective selected
-identities, main ref and origins remain fixed.
-Before the stage can pass, the harness checks the seeds and stage checkouts
-against their manifests. Generated regular files under `__pycache__` or with a
-`.pyc` suffix, and their cache directories, may appear only in stage checkouts;
-the harness discards them with that stage. Seed changes fail validation.
-All orchestrator Git calls and stage environments remove every inherited or
-supplied `GIT_*` variable before adding nine fixed controls.
-`GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null` disable replacement refs
-and grafts. `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null` disable
-system and global configuration. `GIT_OPTIONAL_LOCKS=0` prevents optional index
-cache writes, and `GIT_TERMINAL_PROMPT=0` disables interactive credential prompts.
-The trusted one-entry override uses `GIT_CONFIG_COUNT=1`,
-`GIT_CONFIG_KEY_0=advice.graftFileDeprecated` and `GIT_CONFIG_VALUE_0=false`.
-It suppresses graft-deprecation advice so that advice cannot alter the stderr
-diagnostics used by output discovery.
-
-Nested trusted policy, scanner, updater and release checks inherit this
-environment. Their deliberate scoped overrides remain intact, including the
-updater's private merge index in `GIT_INDEX_FILE`. Stage environments also
-exclude inherited credentials and Python configuration. Tests use
-invocation-specific temporary resources.
+For checkout errors, inspect the named file, mode, symlink and Git metadata
+in the [stage manifest checks](../scripts/local_validate.py). Keep symlink
+targets within the same checkout and outside `.git`, even for dangling links.
+The suite restores separate verified copies for each stage. It filters
+inherited Git settings and disables object replacement and grafts.
 
 Each command has a default 180-second timeout, adjustable with `--timeout`.
 The shared executor starts a unique system-manager transient service per command.
@@ -395,27 +238,11 @@ engine identity before signing.
 
 ## Optional hosted convenience
 
-The repository variable `CI_FLEET_HOSTED_VALIDATION` defaults to absent, which
-disables `.github/workflows/validate.yml`. Two independently chosen variables
-pin its trusted tools. `CI_FLEET_VALIDATOR_REVISION` selects the engine
-validator. `CI_FLEET_SUITE_REVISION` selects a compatible reviewed standalone
-suite from the fixed public `RandomDevelopment/ci-fleet-config-template`
-repository. Both must be nonzero full lowercase 40-hex commit SHAs. Missing or
-malformed pins fail before checkout; an unavailable commit fails its checkout.
-The full-suite job and its check context are named `hosted-validation`, never
-`validate`. Description-only PR edits start no validation job. An edit that
-changes only the title runs the pinned engine's title validator under the
-separate `hosted-title-validation` context and a five-minute limit. It checks
-only the title and produces no complete-suite report. A base-branch edit runs
-the complete suite, including when the title changes too. Other existing PR
-and main-push triggers retain complete validation.
-
-Concurrency applies to each job. A description edit or title check cannot cancel
-an active full-suite run, and main-push validation remains separate from PR runs.
-A skipped or completed convenience job cannot satisfy an existing required
-`validate` check or the updater's unchanged gate. Updating the workflow requires
-an independently reviewed compatible suite pin; older suites enforce the older
-workflow contract.
+Hosted validation defaults off. Check `.github/workflows/validate.yml`
+for triggers, permissions and job limits. The `hosted-validation` check runs
+the full suite. Title-only edits run `hosted-title-validation`, which produces
+no suite report. A description edit starts neither job. Neither check
+satisfies a required `validate` context.
 
 1. Independently review a standalone suite commit from that public repository
    and a compatible engine validator commit.
@@ -423,28 +250,10 @@ workflow contract.
    `CI_FLEET_SUITE_REVISION` to the reviewed standalone commit,
    `CI_FLEET_VALIDATOR_REVISION` to the reviewed engine commit, and
    `CI_FLEET_HOSTED_VALIDATION` to the literal `true`.
-3. Inspect the exact-source result from a new open PR or main push. The workflow
-   checks out candidate, trusted suite and engine into separate sibling paths,
-   without persisted credentials. Initial checkouts are shallow. A subsequent fetch
-   requests only the selected source/base, engine and suite commits with complete
-   ancestry and no tags or unrelated branch refs. The executor checkout needs only
-   its exact committed program. Fetches use the job's read-only token through a
-   command-scoped GitHub CLI credential helper; they persist no checkout credential.
-   ShellCheck is installed only when absent. Executor preparation still runs on
-   every fresh hosted worker. The workflow runs the trusted suite's absolute entry
-   point with only the candidate path as `--repository`. The report records
-   the actual pinned suite revision/tree and independent engine policy.
-   Permissions remain `contents: read`. The public template receives no
-   private self-hosted runner access.
-
-For PR events the workflow uses the actual target/base commit for `--main`.
-For pushes to main it uses the source commit. It passes the PR title through
-an environment variable as one quoted argument for commit-policy validation;
-the title is never shell source.
-When enabled, title edits refresh the separate title check. Target-branch
-changes refresh the full report's title, base and main context.
-Closed PRs cannot run either job. PR and main-push concurrency identities remain
-separate, so edits to a closed PR cannot cancel main validation.
+3. Inspect `result.json` from an open PR or main push. Verify the source, base,
+   suite revision and tree, and independent engine policy. The public template
+   needs no private runner access. Review a compatible suite pin whenever
+   the workflow contract changes.
 
 The optional complete developer-acceptance job has a 20-minute limit. This is
 a slower class than ordinary task-matrix CI. Complete source validation measured
