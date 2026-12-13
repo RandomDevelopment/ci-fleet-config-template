@@ -37,7 +37,7 @@ runtime files outside public and private configuration Git.
 | Project `example-app`, repository `example-org/example-app` | Select the application-owned adapter and exact `SOURCE_COMMIT` | Source is a reviewed full lowercase commit SHA |
 | Project `image` repository | Select one `ARTIFACT_IMAGE` ending in `@sha256:<64 lowercase hex>` | Approval binds that exact image digest and source, without rebuilding for production |
 | Environment `example-staging`, group `example-staging-apps` of class `staging` | Operator chooses `ENVIRONMENT=staging`, a logical `TARGET_ID` and dedicated `DEPLOYER_IDENTITY` | Environment, target, identity and daemon are isolated from CI and production |
-| `automatic` and `requires_approval` | Intended inventory policy only | Neither value creates an approval or permits automatic request submission |
+| Environments in a production host group | Set `automatic: false` and `requires_approval: true` in the inventory | These settings grant no deployment approval or authority to submit requests |
 | `required_secret_names` | Operator provisions a target-scoped protected credential file | Names are not credentials, and a secret store is not approval |
 | Reviewed deployer core and application adapter | `CORE_REF`, `ADAPTER_PATH` and `ADAPTER_SHA256` | Core is the exact reviewed checkout; adapter bytes match SHA-256 at an immutable digest-suffixed path |
 | Independent deployment approval | `APPROVAL_PROVIDER` and `APPROVAL_EVIDENCE_PATH` | Approval binds environment, target, source, artifact, approver, policy, stable approval ID and UTC time |

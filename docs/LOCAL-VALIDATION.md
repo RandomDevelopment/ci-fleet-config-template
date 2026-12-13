@@ -244,8 +244,8 @@ the full suite. Title-only edits run `hosted-title-validation`, which produces
 no suite report. A description edit starts neither job. Neither check
 satisfies a required `validate` context.
 
-1. Independently review a standalone suite commit from that public repository
-   and a compatible engine validator commit.
+1. Independently review a suite commit from `RandomDevelopment/ci-fleet-config-template`
+   and a compatible validator commit from `RandomDevelopment/ci-fleet`.
 2. In repository Settings, Secrets and variables, Actions, Variables, set
    `CI_FLEET_SUITE_REVISION` to the reviewed standalone commit,
    `CI_FLEET_VALIDATOR_REVISION` to the reviewed engine commit, and

@@ -885,8 +885,9 @@ asynchronous orchestrators do not qualify. Unknown or persistent images must
 leave the daemon or carry `io.randomdevelopment.ci-fleet.retention=keep`.
 A project name, age or Docker's reclaimable estimate cannot prove ownership.
 
-Enable a disabled controller without admission first. Verify the engine and
-daemon inventory, then admit retention in a separate integrated change.
+To add or retain admission, the controller must be `active` or `drained`
+in both the previous and current integrated configurations. Enable a disabled
+controller without admission first, then admit retention in a later change.
 Remove admission when disabling a controller. Before changing engines, remove
 admission in an earlier integrated change and verify convergence.
 

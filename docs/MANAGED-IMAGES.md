@@ -9,8 +9,10 @@ the authorized rollout. Published template
 
 ## Image identity
 
-The selected runtime source determines their meaning. If that exact source
-advertises `portable_managed_image_ids`, the scalars are original image config
+For each engine commit and architecture, `managed_images` records distinct,
+nonzero `sha256:` IDs for `controller` and `runner`.
+If the selected runtime source advertises
+`portable_managed_image_ids`, these IDs are original image config
 digests. Older sources retain exact opaque local Docker IDs. Do not infer the
 meaning from digest syntax, storage backend or the manager executing the update.
 Do not rewrite historical catalogs. The root installer binds portable config
