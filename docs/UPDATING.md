@@ -473,10 +473,10 @@ test machines.
 
 ## Explicit same-policy drained recovery
 
-Use `remote-reconcile.sh --ref FULL_LOWERCASE_40_SHA` to apply one reviewed
-configuration commit to an already installed drained controller. This runs
-the installer even for the installed commit. To verify the installed policy
-and update its recovery record without installing, see
+Use the installed manager to apply one reviewed configuration commit to an
+already installed drained controller. This runs the installer even for the
+installed commit. To verify the installed policy and update its recovery
+record from a separate reviewed checkout without installing, see
 [installed-baseline acceptance](#accepting-a-verified-installed-recovery-baseline).
 
 Older pinned managers, including the old `312` manager, lack this mode.
@@ -484,12 +484,6 @@ After independent review and isolated validation, use the authorized
 [manager upgrade procedure](#engine-manager-upgrades-and-recovery-outcomes)
 to stage a supporting manager with compatible runtime and checkpoint recovery.
 Selecting candidate source does not upgrade the executing manager.
-
-Supply exactly one full lowercase 40-hex configuration SHA. The manager rejects
-symbolic, abbreviated, uppercase, malformed, missing or duplicate refs. Do not
-combine `--ref` with `--check-only`, `--installed-ref`, `--no-op` or
-`--accept-installed`. The default branch stays unchanged and the normal timer
-continues to follow it. `--installed-ref` remains check-only.
 
 Check the [allowed scope](https://github.com/RandomDevelopment/ci-fleet/blob/e61831c72787df57e76db3030ab7bb0b0986d369/docs/EXPLICIT-DRAINED-RECOVERY.md#allowed-scope)
 before proceeding. Installed metadata, the installed configuration and the
@@ -505,6 +499,18 @@ or edit recovery metadata to qualify.
   engine. Preserve existing identities. An image-free baseline needs a matching
   protected activation checkpoint. Approval, required checks, strict validation,
   secret scanning and image publication checks still apply.
+
+Run the installed manager's mutating command. Replace `FULL_LOWERCASE_40_SHA`
+with the reviewed configuration commit's full lowercase 40-hex SHA.
+
+```bash
+sudo /opt/ci-fleet/manager/current/scripts/remote-reconcile.sh --ref FULL_LOWERCASE_40_SHA
+```
+
+The manager rejects symbolic, abbreviated, uppercase, malformed, missing or
+duplicate refs. Do not combine `--ref` with `--check-only`, `--installed-ref`,
+`--no-op` or `--accept-installed`. The default branch stays unchanged and the
+normal timer continues to follow it. `--installed-ref` remains check-only.
 
 Follow the [validation and recovery procedure](https://github.com/RandomDevelopment/ci-fleet/blob/e61831c72787df57e76db3030ab7bb0b0986d369/docs/EXPLICIT-DRAINED-RECOVERY.md#validation-failure-and-recovery).
 Success requires an `applied` installer receipt, verified installed and runtime
@@ -663,12 +669,20 @@ and separately authorized host acceptance are distinct milestones.
 ### Worker diagnostics
 
 Durable worker diagnostics became available in ci-fleet
-`326d4f05355fb74e2ffec10a48e8eb5b727052e6`. Adopters of the optional
-worker observer need a [reviewed engine promotion](#upgrade-an-image-enforced-controller),
-the existing `endpoint_observation_ui` capability and a separately prepared,
-approved HTTPS gateway. The view requires no schema, initializer or policy
-validation changes, no new capability field and no data migration. Verify
-activation and recovery on the authorized worker separately.
+`326d4f05355fb74e2ffec10a48e8eb5b727052e6`. If you already run the optional
+worker observer, use a [reviewed engine promotion](#upgrade-an-image-enforced-controller)
+and retain its approved HTTPS gateway. The view uses the existing
+`endpoint_observation_ui` capability. It requires no schema, initializer or
+policy validation changes, no new capability field and no data migration.
+
+This template's validator rejects `endpoint_ui`
+and rejects `endpoint_observation_ui` in both active and pending evidence.
+Before enabling the observer for the first time, adopt independently reviewed
+schema and validator support. Follow the
+[observer setup procedure](https://github.com/RandomDevelopment/ci-fleet/blob/326d4f05355fb74e2ffec10a48e8eb5b727052e6/docs/WORKER-VIEWS.md#enable-and-check-the-observer)
+to verify the image-enforced runtime and integrate its capability evidence.
+Prepare the separately approved HTTPS gateway and enable the observer in a
+later reviewed commit. Verify activation and recovery on the authorized worker.
 
 Open **Worker diagnostics** in Health or Configuration to
 [diagnose a worker failure](https://github.com/RandomDevelopment/ci-fleet/blob/326d4f05355fb74e2ffec10a48e8eb5b727052e6/docs/WORKER-VIEWS.md#diagnose-a-worker-failure).
