@@ -94,7 +94,7 @@ ALLOWED_STANDALONE_HASHES = {
         "cae2c34239fe1d40218107072ce91ca1f3c0f23c841e8e9845150edb51fc859a",
     ),
     "scripts/validate.py": (
-        "4664dbaecda8d68ba809fcc9cf6695f1b04812d6af8ef34ae005bbf1bfe724c8",
+        "03054389394c2cfde9a41aeffe0e5635df22872fd1b2a83b7f673ef91e4c0652",
         "bc2398b470625939b6228146b3ad2bae768244d58b1b7e2c47e4be2764a54ca9",
     ),
 }
