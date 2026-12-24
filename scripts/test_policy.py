@@ -7,6 +7,7 @@ import copy
 import http.client
 import ipaddress
 import json
+import os
 import re
 import shlex
 import shutil
@@ -2607,7 +2608,9 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(assignment.findall(standalone), expected, script)
 
     def test_gitignore_covers_secret_bearing_paths(self) -> None:
-        self.assertEqual(gitignore_misses_secret_paths(ROOT), [])
+        # Policy fixtures copy the trusted suite tree; read the candidate ignore file.
+        candidate = Path(os.environ.get("CI_FLEET_VALIDATION_ROOT", ROOT))
+        self.assertEqual(gitignore_misses_secret_paths(candidate), [])
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory) / "standalone"
             shutil.copytree(ROOT, fixture, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"))
