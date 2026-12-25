@@ -9,6 +9,13 @@ Check your committed `TEMPLATE_RELEASE`, `template-compatibility.json` and
 `fleet.json`. For an installed controller, also verify its applied
 configuration, runtime engine and executing manager before planning host work.
 
+If the installed baseline supports bootstrap, use its reviewed engine
+revision for [owner-authorized GitHub App bootstrap and verification](../README.md#owner-authorized-github-app-bootstrap).
+Before reporting consumer readiness, obtain separate
+[live runner-group admission evidence](#live-runner-group-admission) using the
+read-only observer on an authorized operator machine, even after bootstrap
+verification succeeds.
+
 | Existing baseline | Start here |
 | --- | --- |
 | Published `v1.0.0` | Verify the [published v1.0.0 record](RELEASE.md#published-v100-release) and use the [verified release import](#github-template-repositories-have-no-fork-ancestry) for a published target. |
