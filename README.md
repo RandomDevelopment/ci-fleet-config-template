@@ -86,12 +86,13 @@ Before starting, prepare:
    Run the engine installer with `--install`, your repository and controller
    ID, and the full reviewed configuration commit as `--ref`. Repeat with
    `--check` against the same commit and require `CHECK_OK`.
-5. Keep the group's repository selection empty until the dispatch-only proof
-   workflow is ready on the application repository's default branch and the
-   matching Actions job queue is empty. The proof must be the only workflow
-   that can target the pool's shared label. If you need a different proof
-   repository or group to meet these conditions, repeat the setup with that
-   repository and group before granting access. Follow the [pinned quickstart's repository authorization steps](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/QUICKSTART.md#step-2-connect-one-repository).
+5. Stage the dispatch-only proof workflow on the configured repository's
+   default branch. It must be the only workflow that can target the pool's
+   shared label. Keep the group's repository selection empty until the proof
+   is ready. Immediately before granting access, verify that the matching
+   Actions job queue is empty. If you need a different proof repository or
+   group to meet these conditions, repeat the setup with that repository and
+   group before granting access. Follow the [pinned quickstart's repository authorization steps](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/QUICKSTART.md#step-2-connect-one-repository).
 6. Before reporting consumer readiness, [check live runner-group admission](docs/UPDATING.md#live-runner-group-admission)
    from a separately authorized operator machine. Require a fresh `match`
    for the reviewed pool and the group's exact repository selection. Dispatch
