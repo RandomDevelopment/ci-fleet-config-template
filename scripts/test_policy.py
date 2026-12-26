@@ -496,6 +496,32 @@ class PolicyTests(unittest.TestCase):
         fixture["managed_images"][ref] = {"amd64": {"controller": "sha256:" + "1" * 64, "runner": "sha256:" + "2" * 64}}
         self.assert_rejected(fixture, "replace the fixture image digest", strict=True)
 
+    def test_initializer_only_replaces_the_unmodified_example_without_force(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(ROOT / "scripts", root / "scripts")
+            shutil.copy2(ROOT / "fleet.schema.json", root)
+            command = [sys.executable, str(root / "scripts/init.py"), *IMAGE_ARGS,
+                       "--organization", "sample-org", "--project", "sample-app", "--engine-ref", "1" * 40]
+            output = root / "fleet.json"
+            edited = json.loads((ROOT / "fleet.json").read_bytes())
+            first_controller(edited)["location"] = "second-site"
+            for path, args in ((output, []), (root / "custom.json", ["--output", str(root / "custom.json")])):
+                with self.subTest(path=path):
+                    original = json.dumps(edited).encode()
+                    path.write_bytes(original)
+                    result = subprocess.run(command + args, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("--force", result.stderr)
+                    self.assertEqual(path.read_bytes(), original)
+                    subprocess.run(command + args + ["--force"], check=True)
+                    self.assertEqual(json.loads(path.read_bytes())["organization"]["slug"], "sample-org")
+            if not is_upstream_repository(ROOT):
+                return
+            shutil.copy2(ROOT / "fleet.json", output)
+            subprocess.run(command, check=True)
+            self.assertEqual(json.loads(output.read_bytes())["organization"]["slug"], "sample-org")
+
     def test_initializer_requires_reviewed_images_before_replacing_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "fleet.json"
