@@ -135,24 +135,40 @@ class WorkflowEventTests(unittest.TestCase):
         source, base = git(upstream, "rev-parse", "HEAD"), git(upstream, "rev-parse", "HEAD^")
         git(upstream, "branch", "unrelated")
         git(upstream, "tag", "unrelated-tag")
-        for name in ("candidate", ".ci-fleet-validator", ".ci-fleet-suite"):
-            target = self.root / name
-            target.mkdir(exist_ok=True)
-            git(target, "init", "-q")
-            git(target, "remote", "add", "origin", upstream.as_uri())
-            git(target, "fetch", "--depth=1", "--no-tags", "origin", source)
-            git(target, "checkout", "-q", "--detach", "FETCH_HEAD")
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.root), "SOURCE": source, "BASE": base,
-               "VALIDATOR": source, "SUITE": source, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
-        for selected_base in (base, ZERO, ""):
+        revisions = {"candidate": source}
+        for name in (".ci-fleet-validator", ".ci-fleet-suite"):
+            git(upstream, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "--allow-empty", "-qm", "test: " + name)
+            revisions[name] = git(upstream, "rev-parse", "HEAD")
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.root), "SOURCE": source,
+               "VALIDATOR": revisions[".ci-fleet-validator"], "SUITE": revisions[".ci-fleet-suite"],
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+        for index, selected_base in enumerate((base, ZERO, "")):
             with self.subTest(base=selected_base):
-                process = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell], cwd=self.root,
-                                         env={**env, "BASE": selected_base}, capture_output=True, text=True)
+                work = self.root / str(index)
+                trace = work / "trace"
+                for name, revision in revisions.items():
+                    target = work / name
+                    target.mkdir(parents=True)
+                    git(target, "init", "-q")
+                    git(target, "remote", "add", "origin", upstream.as_uri())
+                    git(target, "fetch", "--depth=1", "--no-tags", "origin", revision)
+                    git(target, "checkout", "-q", "--detach", "FETCH_HEAD")
+                    self.assertEqual(git(target, "rev-parse", "--is-shallow-repository"), "true")
+                process = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell], cwd=work,
+                                         env={**env, "BASE": selected_base, "GIT_TRACE2_EVENT": str(trace)},
+                                         capture_output=True, text=True)
                 self.assertEqual(process.returncode, 0, process.stderr)
-                for name in ("candidate", ".ci-fleet-validator", ".ci-fleet-suite"):
-                    target = self.root / name
+                events = map(json.loads, trace.read_text().splitlines())
+                fetches = [event["argv"] for event in events if event["event"] == "start" and "fetch" in event["argv"]]
+                self.assertEqual(len(fetches), len(revisions))
+                for name, revision in revisions.items():
+                    target = work / name
+                    args, = [args for args in fetches if name in args]
+                    expected = [revision, base] if name == "candidate" and selected_base == base else [revision]
+                    self.assertEqual(args[args.index("origin") + 1:], expected)
                     self.assertEqual(git(target, "rev-parse", "--is-shallow-repository"), "false")
-                    self.assertEqual(git(target, "rev-parse", "HEAD^"), base)
+                    self.assertEqual(git(target, "rev-parse", "HEAD^"), git(upstream, "rev-parse", revision + "^"))
                     self.assertEqual(git(target, "for-each-ref", "--format=%(refname)"), "")
 
     def test_shellcheck_installation_is_conditional_and_preparation_always_runs(self) -> None:

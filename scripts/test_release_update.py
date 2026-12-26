@@ -36,42 +36,26 @@ def configure(repository: Path) -> None:
     git(repository, "config", "user.email", "release@example.invalid")
 
 
+def verification_command() -> str:
+    guide = (ROOT / "docs" / "UPDATING.md").read_text(encoding="utf-8")
+    command = next(block.split("```", 1)[0] for block in guide.split("```bash\n")[1:]
+                   if 'NEW_TAG_OID="$(git rev-parse refs/tmp/template-tag-check)"' in block.split("```", 1)[0])
+    command = textwrap.dedent(command)
+    return command[command.index('PRIOR_TAG_OID="'):]
+
+
 def fetch_recorded_release(repository: Path, tag: str) -> subprocess.CompletedProcess[str]:
-    record_path = repository / "TEMPLATE_RELEASE"
-    records = {}
-    if record_path.exists():
-        records = dict(
-            line.split()
-            for line in record_path.read_text(encoding="utf-8").splitlines()
-        )
-    prior_oid = INITIAL_RELEASE_TAG_OID if tag == "v1.0.0" else records.get(tag)
-    temporary_ref = "refs/tmp/template-tag-check"
-    subprocess.run(["git", "-C", str(repository), "update-ref", "-d", temporary_ref], check=False)
-    fetch = subprocess.run(
-        ["git", "-C", str(repository), "fetch", "--no-tags", "template", f"refs/tags/{tag}:{temporary_ref}"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
+    command = verification_command().replace("0e54aaa09d0565ce103035f213953639fc068a73", INITIAL_RELEASE_TAG_OID)
+    return subprocess.run(
+        ["bash", "-eu", "-c", command + '\necho "$NEW_TAG_OID $MERGE_SOURCE"'],
+        cwd=repository, env={**os.environ, "NEW_TAG": tag}, capture_output=True, text=True,
     )
-    if fetch.returncode:
-        return fetch
-    oid = git(repository, "rev-parse", temporary_ref, capture=True)
-    if prior_oid and prior_oid != oid:
-        git(repository, "update-ref", "-d", temporary_ref)
-        return subprocess.CompletedProcess(fetch.args, 1, "", f"template tag {tag} was rewritten upstream; refusing to use it")
-    commit = git(repository, "rev-parse", f"{temporary_ref}^{{commit}}", capture=True)
-    git(repository, "update-ref", "-d", temporary_ref)
-    return subprocess.CompletedProcess(fetch.args, 0, f"{oid} {commit}", "")
 
 
 class ReleaseUpdateTests(unittest.TestCase):
     def test_documented_first_v110_import_rejects_retargeted_tags(self) -> None:
-        guide = (ROOT / "docs" / "UPDATING.md").read_text(encoding="utf-8")
         published_oid = "a963f867ca5f9a968d7cb57088870e7cd8f5824e"
-        command = next(block.split("```", 1)[0] for block in guide.split("```bash\n")[1:]
-                       if 'NEW_TAG_OID="$(git rev-parse refs/tmp/template-tag-check)"' in block.split("```", 1)[0])
-        command = textwrap.dedent(command)
-        command = command[command.index('PRIOR_TAG_OID="'):]
+        command = verification_command()
         self.assertIn(f"PRIOR_TAG_OID={published_oid}", command)
         with tempfile.TemporaryDirectory() as directory:
             template = Path(directory) / "template"
@@ -223,8 +207,14 @@ class ReleaseUpdateTests(unittest.TestCase):
             self.assertEqual(validation.returncode, 0, validation.stderr)
 
             result = subprocess.run(
-                [sys.executable, str(derived / "scripts" / "test_policy.py")],
-                cwd=derived,
+                [sys.executable, "-c", textwrap.dedent("""
+                    import json, unittest, test_policy
+                    suite = unittest.defaultTestLoader.loadTestsFromModule(test_policy)
+                    result = unittest.TextTestRunner().run(suite)
+                    print(json.dumps([test.id().split(".")[-1] for test, _ in result.skipped]))
+                    raise SystemExit(not result.wasSuccessful())
+                """)],
+                cwd=derived / "scripts",
                 env={
                     **os.environ,
                     "HTTPS_PROXY": "http://127.0.0.1:9",
@@ -238,6 +228,13 @@ class ReleaseUpdateTests(unittest.TestCase):
             )
 
         self.assertEqual(result.returncode, 0, result.stderr)
+        omitted = json.loads(result.stdout.splitlines()[-1])
+        self.assertCountEqual(omitted, [
+            "test_exact_core_drift_check_is_pinned_and_runnable",
+            "test_exact_core_drift_check_rejects_required_tree_and_allowlisted_hash_drift",
+            "test_exact_core_drift_check_rejects_corrupt_allowlisted_core_bytes",
+            "test_forbidden_paths_match_embedded_template",
+        ])
         configuration = (ROOT / "scripts" / "validate-local-configuration.sh").read_text(encoding="utf-8")
         self.assertIn("CI_FLEET_TEMPLATE_FIXTURES", configuration)
         self.assertIn("!= true ]]; then args+=(--strict)", configuration)
@@ -355,7 +352,7 @@ class ReleaseUpdateTests(unittest.TestCase):
             with patch(__name__ + ".INITIAL_RELEASE_TAG_OID", published_oid):
                 initial = fetch_recorded_release(adopter, "v1.0.0")
                 self.assertEqual(initial.returncode, 0, initial.stderr)
-                self.assertEqual(initial.stdout, f"{published_oid} {published_commit}")
+                self.assertEqual(initial.stdout.strip(), f"{published_oid} {published_commit}")
                 git(template, "tag", "-f", "-a", "v1.0.0", "-m", "rewritten initial release")
                 rewritten = fetch_recorded_release(adopter, "v1.0.0")
                 self.assertNotEqual(rewritten.returncode, 0)
@@ -424,12 +421,12 @@ class ReleaseUpdateTests(unittest.TestCase):
             git(adopter, "add", ".")
             git(adopter, "commit", "-qm", "adopter state")
 
-            (template / "release-marker").write_text("v1.1.0\n", encoding="utf-8")
+            (template / "release-marker").write_text("v1.2.0\n", encoding="utf-8")
             git(template, "add", "release-marker")
-            git(template, "commit", "-qm", "template v1.1.0")
-            git(template, "tag", "-a", "v1.1.0", "-m", "v1.1.0")
+            git(template, "commit", "-qm", "template v1.2.0")
+            git(template, "tag", "-a", "v1.2.0", "-m", "v1.2.0")
             git(adopter, "remote", "add", "template", str(template))
-            release = fetch_recorded_release(adopter, "v1.1.0")
+            release = fetch_recorded_release(adopter, "v1.2.0")
             self.assertEqual(release.returncode, 0, release.stderr)
             new_oid, release_commit = release.stdout.split()
             adopter_head = git(adopter, "rev-parse", "HEAD", capture=True)
@@ -478,21 +475,21 @@ class ReleaseUpdateTests(unittest.TestCase):
                 stdout=subprocess.DEVNULL,
             )
             with (adopter / "TEMPLATE_RELEASE").open("a", encoding="utf-8") as record:
-                record.write(f"v1.1.0 {new_oid}\n")
+                record.write(f"v1.2.0 {new_oid}\n")
             git(adopter, "add", "TEMPLATE_RELEASE")
-            git(adopter, "commit", "-qm", "update to template v1.1.0")
+            git(adopter, "commit", "-qm", "update to template v1.2.0")
 
-            git(template, "tag", "-f", "-a", "v1.1.0", "-m", "rewritten message")
-            same_commit_rewrite = fetch_recorded_release(adopter, "v1.1.0")
+            git(template, "tag", "-f", "-a", "v1.2.0", "-m", "rewritten message")
+            same_commit_rewrite = fetch_recorded_release(adopter, "v1.2.0")
             self.assertNotEqual(same_commit_rewrite.returncode, 0)
             self.assertIn("was rewritten upstream; refusing to use it", same_commit_rewrite.stderr)
-            self.assertEqual(git(template, "rev-parse", "v1.1.0^{commit}", capture=True), release_commit)
+            self.assertEqual(git(template, "rev-parse", "v1.2.0^{commit}", capture=True), release_commit)
 
             (template / "rewrite-marker").write_text("rewrite\n", encoding="utf-8")
             git(template, "add", "rewrite-marker")
             git(template, "commit", "-qm", "rewrite target")
-            git(template, "tag", "-f", "-a", "v1.1.0", "-m", "rewritten")
-            rewrite = fetch_recorded_release(adopter, "v1.1.0")
+            git(template, "tag", "-f", "-a", "v1.2.0", "-m", "rewritten")
+            rewrite = fetch_recorded_release(adopter, "v1.2.0")
             self.assertNotEqual(rewrite.returncode, 0)
             self.assertIn("was rewritten upstream; refusing to use it", rewrite.stderr)
 

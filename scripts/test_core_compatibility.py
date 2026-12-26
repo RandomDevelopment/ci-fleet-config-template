@@ -221,10 +221,11 @@ class UpstreamRepositoryTests(unittest.TestCase):
             for relative, expected in deployer_inputs.items():
                 self.assertEqual((deployer / relative).read_bytes(), expected)
             self.assertEqual(fetch.call_count, len(inputs) + len(deployer_inputs))
-            corrupt = Path(temporary) / "corrupt.py"
-            corrupt.write_bytes(core_bytes("scripts/validate.py", core) + b"corrupt")
-            self.assertEqual(core_bytes("scripts/validate.py", core), inputs["scripts/validate.py"])
-            self.assertNotEqual(corrupt.read_bytes(), core_bytes("scripts/validate.py", core))
+            relative = "scripts/validate.py"
+            (core / relative).write_bytes(b"corrupt")
+            self.assertEqual(core_bytes(relative, core), b"corrupt")
+            self.assertEqual(core_bytes(relative, None), inputs[relative])
+            self.assertEqual(fetch.call_count, len(inputs) + len(deployer_inputs))
 
     def test_compatibility_inputs_reject_corrupt_downloads(self) -> None:
         downloaded_core_bytes.cache_clear()

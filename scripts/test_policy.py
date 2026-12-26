@@ -229,8 +229,9 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for prior in (None, {name: {**pending[name], "engine_ref": "b" * 40}},
                       {name: {**pending[name], "required_status_reporting": False}}):
-            result = self.rollout_cli(previous, current, active, pending, prior, pending)
+            result = self.rollout_cli(previous, current, active, pending, prior)
             self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires promotion of the matching managed-image engine evidence", result.stderr)
 
     def test_manager_bootstrap_retains_active_and_pending_through_image_introduction(self):
         previous, name, active, pending = self.pending_rollout()
@@ -811,21 +812,25 @@ class PolicyTests(unittest.TestCase):
                 self.assert_rejected(config, "$.host_groups.production-apps: must be an object", strict=strict)
 
     def test_non_string_enum_values_report_structural_errors(self) -> None:
-        mutations = (
-            lambda c, v: first_controller(c).__setitem__("state", v),
-            lambda c, v: first_controller(c).__setitem__("lifecycle", v),
-            lambda c, v: c["host_groups"]["production-apps"].__setitem__("role", v),
-            lambda c, v: c["host_groups"]["production-apps"].__setitem__("environment_class", v),
-            lambda c, v: c["organization"].__setitem__("github_plan", v),
-            lambda c, v: c["environments"]["production"].__setitem__("approval_mechanism", v),
-        )
-        for mutate in mutations:
+        valid, name, _, _ = self.pending_rollout()
+        self.assertEqual(errors_for(valid, strict=True), [])
+        for section, key, field in (
+            ("controllers", name, "state"),
+            ("controllers", name, "lifecycle"),
+            ("host_groups", "production-apps", "role"),
+            ("host_groups", "production-apps", "environment_class"),
+            ("organization", None, "github_plan"),
+            ("environments", "production", "approval_mechanism"),
+        ):
             for value in ([], {}, None, 1):
+                config = copy.deepcopy(valid)
+                target = config[section] if key is None else config[section][key]
+                path = f"$.{section}" if key is None else f"$.{section}.{key}"
+                expected = f"{path}.{field}:" if field in target else f"{path}: unknown keys: {field}"
+                target[field] = value
                 for strict in (False, True):
-                    with self.subTest(mutate=mutate, value=value, strict=strict):
-                        config = reference_config()
-                        mutate(config, value)
-                        self.assertTrue(errors_for(config, strict=strict))
+                    with self.subTest(field=field, value=value, strict=strict):
+                        self.assert_rejected(config, expected, strict=strict)
 
     def assert_rejected(self, config: dict, expected: str, *, strict: bool = False) -> None:
         errors = errors_for(config, strict=strict)
@@ -2602,6 +2607,8 @@ class PolicyTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("ghp_" + "x" * 20 + "\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
+            for path in (repository / "scripts").iterdir():
+                path.write_text("clean\n")
             result = subprocess.run(
                 [sys.executable, str(scanner), "--repository", str(repository)],
                 stdout=subprocess.PIPE,
@@ -2781,6 +2788,7 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
             (nested / "fleet.json").write_text("ghp_" + "x" * 20 + "\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
+            (nested / "fleet.json").write_text("clean\n")
             result = subprocess.run(
                 [sys.executable, str(scanner), "--repository", str(nested)],
                 stdout=subprocess.PIPE,
