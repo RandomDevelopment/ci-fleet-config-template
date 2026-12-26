@@ -23,8 +23,13 @@ managed-image contract and current systemd validation suite.
 Before starting, prepare:
 
 - A GitHub organization, a private configuration repository and an authorized
-  private application repository. Set up the GitHub App and a runner group for
-  your pool. Follow the [pinned GitHub App setup guide](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/GITHUB-APP-SETUP.md).
+  private application repository. Manually set up the GitHub App and runner
+  group for your first job. Create the group with no repositories selected.
+  Follow the [pinned quickstart's controller setup](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/QUICKSTART.md#step-1-install-one-controller).
+  Plan for the dispatch-only proof to be the only workflow that can target the
+  pool's shared label. If the application repository is active or has another
+  matching workflow, select a dedicated empty proof repository and runner group
+  before initializing the configuration.
 - Reviewed controller and runner image config digests for your target
   architecture, `amd64` or `arm64`. Obtain them on a separately authorized
   isolated build host using the [managed-image guide](docs/MANAGED-IMAGES.md#image-identity).
@@ -36,7 +41,10 @@ Before starting, prepare:
 
 1. Copy the reviewed template into your private repository and initialize one
    project and controller. Replace the organization, project, controller,
-   location and image placeholders. Choose capacity that fits the target.
+   location and image placeholders. Add `--runner-group` with the exact name
+   of the group you created. If the repository name differs from the project
+   slug, add `--repository` with the actual full repository name. Choose
+   capacity that fits the target.
 
    ```bash
    ./scripts/init.sh \
@@ -78,11 +86,18 @@ Before starting, prepare:
    Run the engine installer with `--install`, your repository and controller
    ID, and the full reviewed configuration commit as `--ref`. Repeat with
    `--check` against the same commit and require `CHECK_OK`.
-5. Before reporting consumer readiness, [check live runner-group admission](docs/UPDATING.md#live-runner-group-admission)
+5. Stage the dispatch-only proof workflow on the configured repository's
+   default branch. It must be the only workflow that can target the pool's
+   shared label. Keep the group's repository selection empty until the proof
+   is ready. Immediately before granting access, verify that the matching
+   Actions job queue is empty. If you need a different proof repository or
+   group to meet these conditions, repeat the setup with that repository and
+   group before granting access. Follow the [pinned quickstart's repository authorization steps](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/QUICKSTART.md#step-2-connect-one-repository).
+6. Before reporting consumer readiness, [check live runner-group admission](docs/UPDATING.md#live-runner-group-admission)
    from a separately authorized operator machine. Require a fresh `match`
-   for the reviewed pool and the group's exact repository selection. Run a
-   controlled ordinary CI job from the authorized project and verify that it
-   starts and completes on an ephemeral runner in the intended group.
+   for the reviewed pool and the group's exact repository selection. Dispatch
+   the staged proof workflow and verify that it starts and completes on an
+   ephemeral runner in the intended group.
    Require the complete suite to pass on the installed commit. Record local
    `CHECK_OK`, listener observations, group policy and job progress separately.
 
@@ -97,6 +112,34 @@ environment. Keep `fast` and `full` as aggregate developer commands.
 Submit independent jobs together. Allow a minute for startup and reporting
 within each five-minute job. Include run, task and shard in the Compose
 project name so concurrent jobs cannot share resources.
+
+### Owner-authorized GitHub App bootstrap
+
+For subsequent controller setups, an organization owner can authorize live
+bootstrap once the target host has a reviewed local configuration checkout
+containing the full reviewed commit. Use that checkout as `--config-repo`
+and the commit as `--config-ref`. The selected controller pool must match the
+requested organization, runner group and project allowlist. See the [pinned setup guide](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/GITHUB-APP-SETUP.md#bootstrap-on-the-target-host)
+for the App and callback setup.
+
+Immediately before authorizing live bootstrap, the owner checks each
+`--allow-repository` pair against GitHub and confirms the matching job queue
+is empty. For the fictional pair `example-org/example-app=123456`, confirm
+that GitHub lists the full repository name with numeric ID `123456`.
+Bootstrap grants a newly created runner group repository access by numeric ID
+before it verifies the group's repository membership.
+
+- Use `--dry-run` for the offline argument check.
+- Run the live setup with neither mode flag. After it succeeds, run the
+  bootstrap command with `--check` and the same identity, allowlist,
+  `--config-repo` and `--config-ref` arguments. Omit `--install` during
+  verification.
+
+With older pins such as `840fb9b`, the verifier compares names and IDs
+separately. The owner must independently read the runner group's selected
+repositories from GitHub and compare each returned name and numeric ID as a
+pair with the corresponding `--allow-repository` argument before relying on
+the result.
 
 ## Deployment inventory
 
