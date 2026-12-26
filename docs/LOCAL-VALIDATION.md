@@ -163,6 +163,13 @@ the actual target/base commit, including when the source comes from a fork.
 For a main-branch push, use the source commit. To validate a PR title locally,
 pass `--pr-title "$PR_TITLE"` as one quoted argument.
 
+The full suite runs the pinned engine's secret scanner once per commit.
+When you run `scripts/scan_committed_secrets.py --commit-range BASE..HEAD`
+directly, the standalone scanner uses one Git batch reader for the range.
+It checks every path in every proposed tree, including the selected head
+even for an empty range. It reuses matching line numbers for identical blobs
+only during that invocation.
+
 Choose a reviewed suite that supports the [managed-image migration](MANAGED-IMAGES.md).
 The engine checks current state. The template checks transitions against the
 committed predecessor, including active and pending evidence. A candidate
