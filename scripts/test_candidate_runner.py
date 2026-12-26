@@ -41,19 +41,16 @@ class CandidateRunnerTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.repository = self.root / "candidate"
         self.trusted = self.root / "trusted"
-        (self.trusted / "scripts").mkdir(parents=True)
-        for relative in IMPLEMENTATIONS:
-            for repository in (self.repository, self.trusted):
+        for repository in (self.repository, self.trusted):
+            for relative in IMPLEMENTATIONS:
                 path = repository / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("# unused fixture program\n")
-        for repository in (self.repository, self.trusted):
-            shutil.copy2(RUNNER, repository / "scripts/run_candidate_tests.py")
-        for repository in (self.repository, self.trusted):
             for relative in UPSTREAM_INPUTS:
                 path = repository / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("reviewed fixture documentation\n")
+            shutil.copy2(RUNNER, repository / "scripts/run_candidate_tests.py")
             (repository / "scripts/update_template.py").write_text('def candidate_value():\n    return "candidate dependency"\n')
         (self.trusted / "scripts/update_template.py").write_text('def candidate_value(): return "trusted stub"\n')
         (self.trusted / "fleet.json").write_text('"trusted fictional configuration"\n')

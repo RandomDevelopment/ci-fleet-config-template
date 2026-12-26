@@ -6,7 +6,6 @@ import argparse
 import contextlib
 import io
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -46,32 +45,31 @@ def unprotected_fixture_environment():
 
 class LocalValidationTests(unittest.TestCase):
     def test_checkout_symlinks_cannot_substitute_trusted_sibling_bytes(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source = root / "source"
-            (source / "scripts").mkdir(parents=True)
-            (root / "suite/scripts").mkdir(parents=True)
-            (root / "suite/scripts/local_validate.py").write_text("# trusted implementation\n")
-            (root / "adopter-policy").mkdir()
-            (root / "adopter-policy/delivery-policy.json").write_text("{}\n")
-            (source / ".git").mkdir()
-            (source / ".git/config").write_text("# generated Git metadata\n")
-            for relative, target in (("scripts/local_validate.py", "../../suite/scripts/local_validate.py"),
-                                     ("delivery-policy.json", "../adopter-policy/delivery-policy.json"),
-                                     ("metadata-link", ".git/config"),
-                                     ("directory-link", "../suite/scripts"),
-                                     ("dangling-link", "../missing")):
-                with self.subTest(relative=relative):
-                    link = source / relative
-                    link.symlink_to(target)
-                    try:
-                        with self.assertRaisesRegex(ValueError, "checkout symlink leaves committed worktree"):
-                            local.checkout_manifest(source)
-                    finally:
-                        link.unlink()
-            (source / "candidate.py").write_text("# committed candidate implementation\n")
-            (source / "scripts/local_validate.py").symlink_to("../candidate.py")
-            local.checkout_manifest(source)
+        root = self.root
+        source = root / "source"
+        (source / "scripts").mkdir(parents=True)
+        (root / "suite/scripts").mkdir(parents=True)
+        (root / "suite/scripts/local_validate.py").write_text("# trusted implementation\n")
+        (root / "adopter-policy").mkdir()
+        (root / "adopter-policy/delivery-policy.json").write_text("{}\n")
+        (source / ".git").mkdir()
+        (source / ".git/config").write_text("# generated Git metadata\n")
+        for relative, target in (("scripts/local_validate.py", "../../suite/scripts/local_validate.py"),
+                                 ("delivery-policy.json", "../adopter-policy/delivery-policy.json"),
+                                 ("metadata-link", ".git/config"),
+                                 ("directory-link", "../suite/scripts"),
+                                 ("dangling-link", "../missing")):
+            with self.subTest(relative=relative):
+                link = source / relative
+                link.symlink_to(target)
+                try:
+                    with self.assertRaisesRegex(ValueError, "checkout symlink leaves committed worktree"):
+                        local.checkout_manifest(source)
+                finally:
+                    link.unlink()
+        (source / "candidate.py").write_text("# committed candidate implementation\n")
+        (source / "scripts/local_validate.py").symlink_to("../candidate.py")
+        local.checkout_manifest(source)
 
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
@@ -594,7 +592,6 @@ print("public leader", flush=True)
                         tools.assert_not_called()
                         run.assert_not_called()
                     self.assertFalse(self.args.output.exists())
-                    self.assertFalse((self.args.output / "result.json").exists())
 
     def test_clean_execution_host_uses_only_scoped_marker_queries(self) -> None:
         exists, symlinks, scans = set(), set(), set()
@@ -639,7 +636,6 @@ print("public leader", flush=True)
                 tools.assert_not_called()
                 run.assert_not_called()
             self.assertFalse((protected / "uncreated").exists())
-            self.assertFalse((self.args.output / "result.json").exists())
         for repository in (self.repository, policy, suite):
             self.assertEqual(local.git(repository, "status", "--porcelain", "--untracked-files=all"), "")
 
@@ -761,14 +757,12 @@ print("public leader", flush=True)
                 def tamper(command, env, log):
                     root = Path(env["CI_FLEET_VALIDATION_ROOT"]).parent / checkout
                     target = root / "scripts/local_validate.py"
-                    if kind == "assume-unchanged":
+                    if kind in ("assume-unchanged", "index"):
                         subprocess.run(["git", "-C", str(root), "update-index", "--assume-unchanged",
                                         "scripts/local_validate.py"], check=True, env=env)
-                        target.write_text("candidate replacement\n")
-                        self.assertEqual(local.git(root, "status", "--porcelain"), "")
-                    elif kind == "index":
-                        subprocess.run(["git", "-C", str(root), "update-index", "--assume-unchanged",
-                                        "scripts/local_validate.py"], check=True, env=env)
+                        if kind == "assume-unchanged":
+                            target.write_text("candidate replacement\n")
+                            self.assertEqual(local.git(root, "status", "--porcelain"), "")
                     elif kind == "git-config":
                         subprocess.run(["git", "-C", str(root), "config", "core.hooksPath", "/dev/null"],
                                        check=True, env=env)
@@ -817,16 +811,20 @@ print("public leader", flush=True)
         self.assertEqual(code, 0, result)
         self.assertEqual(observed, ["created", "clean"])
 
-    def test_only_explicit_histories_reach_all_seeds_and_stage_checkouts(self) -> None:
+    def reviewed_history(self, marker: str, first: str, last: str) -> tuple[str, str]:
         self.git("checkout", "-q", "--detach", self.base)
-        (self.repository / "marker").write_text("reviewed intermediate state\n")
+        (self.repository / "marker").write_text(marker)
         self.git("add", ".")
-        self.git("commit", "-qm", "test: reviewed intermediate")
+        self.git("commit", "-qm", first)
         intermediate = self.git("rev-parse", "HEAD")
         (self.repository / "marker").write_text("candidate\n")
         self.git("add", ".")
-        self.git("commit", "-qm", "test: reviewed source")
-        self.args.reviewed_head = self.git("rev-parse", "HEAD")
+        self.git("commit", "-qm", last)
+        return intermediate, self.git("rev-parse", "HEAD")
+
+    def test_only_explicit_histories_reach_all_seeds_and_stage_checkouts(self) -> None:
+        intermediate, self.args.reviewed_head = self.reviewed_history(
+            "reviewed intermediate state\n", "test: reviewed intermediate", "test: reviewed source")
         self.git("checkout", "-q", "--detach", self.base)
         (self.repository / "main-marker").write_text("independent main context\n")
         self.git("add", ".")
@@ -938,15 +936,8 @@ print("public leader", flush=True)
 
     def test_original_reviewed_history_is_included_after_squash(self) -> None:
         reviewed = self.source
-        self.git("checkout", "-q", "--detach", self.base)
-        (self.repository / "marker").write_text("removed intermediate secret\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "test: removed intermediate state")
-        intermediate = self.git("rev-parse", "HEAD")
-        (self.repository / "marker").write_text("candidate\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "test: identical final tree")
-        self.args.reviewed_head = self.git("rev-parse", "HEAD")
+        intermediate, self.args.reviewed_head = self.reviewed_history(
+            "removed intermediate secret\n", "test: removed intermediate state", "test: identical final tree")
         self.args.source = reviewed
         code, result, _ = self.execute()
         self.assertEqual(code, 0, result)
@@ -1082,7 +1073,6 @@ print("public leader", flush=True)
                 tools.assert_not_called()
                 run.assert_not_called()
         self.assertFalse(self.args.output.exists())
-        self.assertFalse((self.args.output / "result.json").exists())
         self.assertFalse((self.root / "missing-proc.log").exists())
 
     def test_main_reports_preflight_errors_without_allocating_results(self) -> None:
@@ -1101,7 +1091,6 @@ print("public leader", flush=True)
                 self.assertEqual(stderr.getvalue(), str(error) + "\n")
                 host.assert_not_called()
             self.assertFalse(self.args.output.exists())
-            self.assertFalse((self.args.output / "result.json").exists())
 
     def test_successful_leader_fails_when_descendant_requires_sigkill(self) -> None:
         command, ready, _ = self.descendant_command()

@@ -170,7 +170,6 @@ class ReleaseUpdateTests(unittest.TestCase):
                 controller["engine_ref"] = "2" * 40
             multi_host["managed_images"] = config["managed_images"]
             multi_host_path.write_text(json.dumps(multi_host, indent=2) + "\n", encoding="utf-8")
-            (derived / "TEMPLATE_RELEASE").write_text("v1.0.0 " + "1" * 40 + "\n", encoding="utf-8")
             git(derived, "init", "-q")
             git(derived, "remote", "add", "origin", "https://github.com/derived-org/derived-config.git")
             configure(derived)
@@ -239,39 +238,53 @@ class ReleaseUpdateTests(unittest.TestCase):
         self.assertIn("CI_FLEET_TEMPLATE_FIXTURES", configuration)
         self.assertIn("!= true ]]; then args+=(--strict)", configuration)
 
+    def create_template(self, root: Path, message: str) -> Path:
+        template = root / "template"
+        shutil.copytree(ROOT, template, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"))
+        git(template, "init", "-q")
+        configure(template)
+        git(template, "add", ".")
+        git(template, "commit", "-qm", message)
+        return template
+
+    def create_adopter(self, root: Path, template: Path, name: str) -> Path:
+        adopter = root / "adopter"
+        adopter.mkdir()
+        git(adopter, "init", "-q")
+        configure(adopter)
+        subprocess.run(
+            [str(template / "scripts" / "init.sh"), *IMAGE_ARGS,
+             "--organization", f"{name}-org", "--project", f"{name}-app",
+             "--engine-ref", "1" * 40, "--output", str(adopter / "fleet.json")],
+            check=True, stdout=subprocess.DEVNULL,
+        )
+        return adopter
+
+    def merge_release(self, adopter: Path, release_commit: str) -> None:
+        merge = subprocess.run(
+            ["git", "-C", str(adopter), "merge", "--no-ff", "--no-commit",
+             "--allow-unrelated-histories", release_commit],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.assertIn(merge.returncode, (0, 1))
+
+    def validate_adopter(self, adopter: Path) -> None:
+        git(adopter, "add", ".")
+        subprocess.run(
+            [str(adopter / "scripts" / "validate.sh"), "--strict"],
+            cwd=adopter, check=True, stdout=subprocess.DEVNULL,
+        )
+
     def test_legacy_adopter_keeps_new_template_rollout_evidence(self) -> None:
         guide = (ROOT / "docs" / "UPDATING.md").read_text(encoding="utf-8")
         conditional_restore = 'if git cat-file -e "$ADOPTER_HEAD:engine-rollout-evidence.json" 2>/dev/null; then' in guide
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            template = root / "template"
-            adopter = root / "adopter"
-            shutil.copytree(
-                ROOT,
-                template,
-                ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"),
-            )
-            git(template, "init", "-q")
-            configure(template)
-            git(template, "add", ".")
-            git(template, "commit", "-qm", "template release")
+            template = self.create_template(root, "template release")
             release_commit = git(template, "rev-parse", "HEAD", capture=True)
             expected_evidence = (template / "engine-rollout-evidence.json").read_bytes()
 
-            adopter.mkdir()
-            git(adopter, "init", "-q")
-            configure(adopter)
-            subprocess.run(
-                [
-                    str(template / "scripts" / "init.sh"), *IMAGE_ARGS,
-                    "--organization", "legacy-org",
-                    "--project", "legacy-app",
-                    "--engine-ref", "1" * 40,
-                    "--output", str(adopter / "fleet.json"),
-                ],
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
+            adopter = self.create_adopter(root, template, "legacy")
             git(adopter, "add", "fleet.json")
             git(adopter, "commit", "-qm", "legacy adopter state")
             adopter_head = git(adopter, "rev-parse", "HEAD", capture=True)
@@ -279,12 +292,7 @@ class ReleaseUpdateTests(unittest.TestCase):
             git(adopter, "remote", "add", "template", str(template))
             git(adopter, "fetch", "template", release_commit)
 
-            merge = subprocess.run(
-                ["git", "-C", str(adopter), "merge", "--no-ff", "--no-commit", "--allow-unrelated-histories", release_commit],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            self.assertIn(merge.returncode, (0, 1))
+            self.merge_release(adopter, release_commit)
             restore_paths = ["fleet.json"]
             if not conditional_restore:
                 restore_paths.append("engine-rollout-evidence.json")
@@ -294,13 +302,7 @@ class ReleaseUpdateTests(unittest.TestCase):
             self.assertEqual((adopter / "engine-rollout-evidence.json").read_bytes(), expected_evidence)
             git(adopter, "diff", "--cached", "--exit-code", adopter_head, "--", "fleet.json")
             git(adopter, "diff", "--cached", "--exit-code", release_commit, "--", "engine-rollout-evidence.json")
-            git(adopter, "add", ".")
-            subprocess.run(
-                [str(adopter / "scripts" / "validate.sh"), "--strict"],
-                cwd=adopter,
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
+            self.validate_adopter(adopter)
 
     def test_published_release_evidence_preserves_historical_preparation(self) -> None:
         release_notes = (ROOT / "docs" / "RELEASE.md").read_text(encoding="utf-8")
@@ -368,34 +370,11 @@ class ReleaseUpdateTests(unittest.TestCase):
     def test_fictional_unrelated_adopter_update_preserves_config_and_detects_rewrite(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            template = root / "template"
-            adopter = root / "adopter"
-            shutil.copytree(
-                ROOT,
-                template,
-                ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"),
-            )
-            git(template, "init", "-q")
-            configure(template)
-            git(template, "add", ".")
-            git(template, "commit", "-qm", "template v1.0.0")
+            template = self.create_template(root, "template v1.0.0")
             git(template, "tag", "-a", "v1.0.0", "-m", "v1.0.0")
             release_oid = git(template, "rev-parse", "v1.0.0", capture=True)
 
-            adopter.mkdir()
-            git(adopter, "init", "-q")
-            configure(adopter)
-            subprocess.run(
-                [
-                    str(template / "scripts" / "init.sh"), *IMAGE_ARGS,
-                    "--organization", "fictional-org",
-                    "--project", "fictional-app",
-                    "--engine-ref", "1" * 40,
-                    "--output", str(adopter / "fleet.json"),
-                ],
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
+            adopter = self.create_adopter(root, template, "fictional")
             (adopter / "TEMPLATE_RELEASE").write_text(f"v1.0.0 {release_oid}\n", encoding="utf-8")
             staged_evidence = {
                 "schema_version": 1,
@@ -433,12 +412,7 @@ class ReleaseUpdateTests(unittest.TestCase):
             expected_fleet = (adopter / "fleet.json").read_bytes()
             expected_evidence = (adopter / "engine-rollout-evidence.json").read_bytes()
             expected_next_evidence = (adopter / "next-engine-rollout-evidence.json").read_bytes()
-            merge = subprocess.run(
-                ["git", "-C", str(adopter), "merge", "--no-ff", "--no-commit", "--allow-unrelated-histories", release_commit],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            self.assertIn(merge.returncode, (0, 1))
+            self.merge_release(adopter, release_commit)
             git(
                 adopter,
                 "restore",
@@ -467,13 +441,7 @@ class ReleaseUpdateTests(unittest.TestCase):
                 "engine-rollout-evidence.json",
                 "next-engine-rollout-evidence.json",
             )
-            git(adopter, "add", ".")
-            subprocess.run(
-                [str(adopter / "scripts" / "validate.sh"), "--strict"],
-                cwd=adopter,
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
+            self.validate_adopter(adopter)
             with (adopter / "TEMPLATE_RELEASE").open("a", encoding="utf-8") as record:
                 record.write(f"v1.2.0 {new_oid}\n")
             git(adopter, "add", "TEMPLATE_RELEASE")

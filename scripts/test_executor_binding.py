@@ -15,10 +15,7 @@ class ExecutorBindingTests(unittest.TestCase):
             root = Path(temporary)
             for failure in ("missing", "unsafe", "wrong-revision", "host-refusal"):
                 with self.subTest(failure=failure):
-                    args = argparse.Namespace(repository=root, policy_repository=root, output=root / failure,
-                                              source="1" * 40, base="2" * 40, reviewed_head=None,
-                                              engine_policy="3" * 40, policy="3" * 40, main="2" * 40,
-                                              repository_name="fictional/config", pr_title=None, timeout=1)
+                    args = argparse.Namespace(repository=root, policy_repository=root, output=root / failure)
                     executor = Mock()
                     error = RuntimeError(failure)
                     if failure == "host-refusal":

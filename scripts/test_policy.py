@@ -141,6 +141,26 @@ def superseded_engine_doc_links(root: Path) -> list[str]:
     return sorted(set(errors))
 
 
+SCANNER = ROOT / "scripts" / "scan_committed_secrets.py"
+
+
+def scan_repository(repository: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCANNER), "--repository", str(repository), *args],
+        capture_output=True, text=True,
+    )
+
+
+def initialize_sample(output: Path) -> dict:
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
+         "--organization", "sample-org", "--project", "sample-app",
+         "--engine-ref", "1" * 40, "--output", str(output)],
+        check=True, stdout=subprocess.DEVNULL,
+    )
+    return json.loads(output.read_text(encoding="utf-8"))
+
+
 class PolicyTests(unittest.TestCase):
     def test_portable_image_capability_is_boolean_in_active_and_pending_evidence(self):
         for source in ("engine-rollout-evidence.json", "next-engine-rollout-evidence.json",
@@ -274,7 +294,6 @@ class PolicyTests(unittest.TestCase):
                         "enabled": True, "config_file": "/etc/ci-fleet/monitoring.env"}
                 else:
                     previous["controllers"][name].pop("docker_network_policy")
-                    previous["controllers"][name].pop("status_reporting", None)
                     for records in (active, pending):
                         for key in records[name]:
                             if key != "engine_ref":
@@ -411,7 +430,6 @@ class PolicyTests(unittest.TestCase):
         for portable in (False, True):
             previous, name, _, pending = self.pending_rollout()
             previous["controllers"][name].pop("docker_network_policy")
-            previous["controllers"][name].pop("status_reporting", None)
             for key in pending[name]:
                 if key != "engine_ref":
                     pending[name][key] = False
@@ -434,7 +452,6 @@ class PolicyTests(unittest.TestCase):
         for portable in (False, True):
             previous, name, active, pending = self.pending_rollout()
             previous["controllers"][name].pop("docker_network_policy")
-            previous["controllers"][name].pop("status_reporting", None)
             for records in (active, pending):
                 for key in records[name]:
                     if key != "engine_ref":
@@ -924,19 +941,7 @@ class PolicyTests(unittest.TestCase):
     def test_standalone_docker_network_policy_requires_current_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "fleet.json"
-            subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
-                    "--organization", "sample-org",
-                    "--project", "sample-app",
-                    "--engine-ref", "1" * 40,
-                    "--output", str(config_path),
-                ],
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
-            config = json.loads(config_path.read_text(encoding="utf-8"))
+            config = initialize_sample(config_path)
             first_controller(config).pop("status_reporting", None)
             first_controller(config)["docker_network_policy"] = {
                 "networks_per_runner": 1,
@@ -1134,13 +1139,7 @@ class PolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             base_path = root / "base.json"
-            subprocess.run(
-                [sys.executable, str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
-                 "--organization", "sample-org", "--project", "sample-app",
-                 "--engine-ref", "1" * 40, "--output", str(base_path)],
-                check=True, stdout=subprocess.DEVNULL,
-            )
-            base = json.loads(base_path.read_text())
+            base = initialize_sample(base_path)
             base["managed_images"]["2" * 40] = copy.deepcopy(base["managed_images"]["1" * 40])
             controller = first_controller(base)
             self.assertNotIn("docker_storage_retention", controller)
@@ -1227,13 +1226,7 @@ class PolicyTests(unittest.TestCase):
             root = Path(directory)
             current_path = root / "current.json"
             previous_path = root / "previous.json"
-            subprocess.run(
-                [sys.executable, str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
-                 "--organization", "sample-org", "--project", "sample-app",
-                 "--engine-ref", "1" * 40, "--output", str(current_path)],
-                check=True, stdout=subprocess.DEVNULL,
-            )
-            base = json.loads(current_path.read_text())
+            base = initialize_sample(current_path)
 
             def check(previous: dict | None, current: dict) -> subprocess.CompletedProcess:
                 current_path.write_text(json.dumps(current))
@@ -1301,13 +1294,7 @@ class PolicyTests(unittest.TestCase):
             root = Path(directory)
             current_path = root / "current.json"
             previous_path = root / "previous.json"
-            subprocess.run(
-                [sys.executable, str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
-                 "--organization", "sample-org", "--project", "sample-app",
-                 "--engine-ref", "1" * 40, "--output", str(current_path)],
-                check=True, stdout=subprocess.DEVNULL,
-            )
-            current = json.loads(current_path.read_text())
+            current = initialize_sample(current_path)
             first_controller(current)["docker_storage_retention"] = {"exclusive_fleet_daemon": True}
             current_path.write_text(json.dumps(current))
             for previous in (None, [], {}, {"controllers": None}, {"controllers": []}, {"controllers": "invalid"}):
@@ -1973,19 +1960,7 @@ class PolicyTests(unittest.TestCase):
     def test_initializer_omits_optional_capabilities_without_engine_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "fleet.json"
-            subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
-                    "--organization", "sample-org",
-                    "--project", "sample-app",
-                    "--engine-ref", "1" * 40,
-                    "--output", str(output),
-                ],
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
-            config = json.loads(output.read_text(encoding="utf-8"))
+            config = initialize_sample(output)
             self.assertEqual(output.stat().st_mode & 0o777, 0o644)
             subprocess.run(
                 [
@@ -2594,8 +2569,7 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(all("secret-bearing files are forbidden" in error for error in validation.errors), validation.errors)
 
     def test_local_validation_scans_committed_file_contents(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
-        self.assertTrue(scanner.is_file())
+        self.assertTrue(SCANNER.is_file())
         entrypoint = (ROOT / "scripts" / "local_validate.py").read_text(encoding="utf-8")
         self.assertIn("scan_committed_secrets.py", entrypoint)
         self.assertIn('"--commit"', entrypoint)
@@ -2609,12 +2583,7 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
             for path in (repository / "scripts").iterdir():
                 path.write_text("clean\n")
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(repository)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            result = scan_repository(repository)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("scripts/scan_committed_secrets.py:1", result.stderr)
         self.assertIn("scripts/validate.sh:1", result.stderr)
@@ -2693,7 +2662,6 @@ class PolicyTests(unittest.TestCase):
             self.assertIn("git cat-file --batch", commands)
 
     def test_committed_secret_scanner_reads_symlink_blobs(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
@@ -2701,17 +2669,11 @@ class PolicyTests(unittest.TestCase):
             (repository / target).write_text("clean\n", encoding="utf-8")
             (repository / "secret-link").symlink_to(target)
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(repository)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            result = scan_repository(repository)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("secret-link:1", result.stderr)
 
     def test_committed_secret_scanner_reads_every_commit_in_range(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
@@ -2736,19 +2698,13 @@ class PolicyTests(unittest.TestCase):
             head = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
             for revision in (f"{base}..{head}", head, f"{head}..{leaked}"):
                 with self.subTest(revision=revision):
-                    result = subprocess.run(
-                        [sys.executable, str(scanner), "--repository", str(repository), "--commit-range", revision],
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                    )
+                    result = scan_repository(repository, "--commit-range", revision)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("temporary-leak.txt:1", result.stderr)
                     if revision.endswith(head):
                         self.assertIn("renamed\tfile.txt:1", result.stderr)
 
     def test_committed_secret_scanner_rejects_historical_forbidden_paths(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
@@ -2769,18 +2725,12 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(repository), "add", "-u"], check=True)
             subprocess.run(["git", "-C", str(repository), "commit", "-qm", "remove forbidden path"], check=True)
             head = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(repository), "--commit-range", f"{base}..{head}"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            result = scan_repository(repository, "--commit-range", f"{base}..{head}")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(".env: forbidden secret-bearing path", result.stderr)
         self.assertIn("app.keystore: forbidden secret-bearing path", result.stderr)
 
     def test_committed_secret_scanner_reads_nested_repository_prefix(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
             nested = repository / "config"
@@ -2789,17 +2739,11 @@ class PolicyTests(unittest.TestCase):
             (nested / "fleet.json").write_text("ghp_" + "x" * 20 + "\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
             (nested / "fleet.json").write_text("clean\n")
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(nested)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            result = scan_repository(nested)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("fleet.json:1", result.stderr)
 
     def test_committed_secret_scanner_reads_unstaged_tracked_edits(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
@@ -2807,12 +2751,7 @@ class PolicyTests(unittest.TestCase):
             tracked.write_text("clean\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
             tracked.write_text("ghp_" + "x" * 20 + "\n", encoding="utf-8")
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(repository)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            result = scan_repository(repository)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("fleet.json:1", result.stderr)
 

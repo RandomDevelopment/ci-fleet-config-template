@@ -251,10 +251,6 @@ def execute(args: argparse.Namespace) -> int:
             clone(policy_repository, args.policy, policy, [args.policy])
             clone(ROOT, suite_revision, suite, [suite_revision])
             git(source, "update-ref", "refs/remotes/origin/main", args.main)
-            # Preserve only the public fixture identity used by the existing tests.
-            git(suite, "remote", "set-url", "origin", UPSTREAM)
-            if upstream:
-                git(source, "remote", "set-url", "origin", UPSTREAM)
             home, fixtures = root / "home", root / "tmp"
             home.mkdir()
             fixtures.mkdir()
@@ -309,10 +305,9 @@ def execute(args: argparse.Namespace) -> int:
                                          (candidate, fixtures / (name + "-candidate.log"))]
                     plans[name].append([*py, "-I", "-c", PAIRED_CHECKS_PROGRAM,
                                         json.dumps([(command, str(path)) for command, path in paired_logs[name]])])
-                elif not upstream:
-                    plans[name].append([*py, str(suite / "scripts" / (module + ".py"))])
-                    plans[name].append(candidate)
                 else:
+                    if not upstream:
+                        plans[name].append([*py, str(suite / "scripts" / (module + ".py"))])
                     plans[name].append(candidate)
             if args.pr_title is not None:
                 plans["commits"].append([*py, "-I", str(policy / "scripts/validate_commits.py"), "--pr-title", args.pr_title])
