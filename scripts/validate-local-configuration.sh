@@ -12,8 +12,6 @@ git ls-tree -rz --name-only HEAD >"$temporary_directory/tree-paths"
 args=(--config "$PWD/fleet.json" --tree-paths "$temporary_directory/tree-paths")
 if [[ ${CI_FLEET_TEMPLATE_FIXTURES:?fixture identity is required} != true ]]; then args+=(--strict); fi
 if [[ -f engine-rollout-evidence.json ]]; then args+=(--rollout-evidence "$PWD/engine-rollout-evidence.json"); fi
-# Reviewed standalone transitions include stricter rules than the reviewed engine baseline.
-if [[ ${CI_FLEET_STATIC_ENGINE_POLICY:-false} != true ]]; then
 if [[ -f next-engine-rollout-evidence.json ]] || { [[ "$BASE_SHA" != "$NO_PRIOR_STATE" ]] && git cat-file -e "$BASE_SHA:next-engine-rollout-evidence.json" 2>/dev/null; }; then
   if ! python3 -I "$validator" --help | grep -q -- --next-engine-rollout-evidence; then
     echo 'Pinned validator lacks next-engine transition support; keep adoption gated until a reviewed supporting engine exists.' >&2
@@ -22,7 +20,6 @@ if [[ -f next-engine-rollout-evidence.json ]] || { [[ "$BASE_SHA" != "$NO_PRIOR_
 fi
 if [[ -f next-engine-rollout-evidence.json ]]; then
   args+=(--next-engine-rollout-evidence "$PWD/next-engine-rollout-evidence.json")
-fi
 fi
 if [[ ${CI_FLEET_STATIC_ENGINE_POLICY:-false} != true ]] || {
   [[ ${CI_FLEET_TEMPLATE_FIXTURES} != true && "$BASE_SHA" != "$NO_PRIOR_STATE" ]] &&
@@ -38,7 +35,7 @@ if [[ "$BASE_SHA" != "$NO_PRIOR_STATE" ]] && git cat-file -e "$BASE_SHA:engine-r
   git show "$BASE_SHA:engine-rollout-evidence.json" >"$temporary_directory/previous-rollout-evidence.json"
   args+=(--previous-rollout-evidence "$temporary_directory/previous-rollout-evidence.json")
 fi
-if [[ ${CI_FLEET_STATIC_ENGINE_POLICY:-false} != true ]] && [[ "$BASE_SHA" != "$NO_PRIOR_STATE" ]] && git cat-file -e "$BASE_SHA:next-engine-rollout-evidence.json" 2>/dev/null; then
+if [[ "$BASE_SHA" != "$NO_PRIOR_STATE" ]] && git cat-file -e "$BASE_SHA:next-engine-rollout-evidence.json" 2>/dev/null; then
   git show "$BASE_SHA:next-engine-rollout-evidence.json" >"$temporary_directory/previous-next-engine-rollout-evidence.json"
   args+=(--previous-next-engine-rollout-evidence "$temporary_directory/previous-next-engine-rollout-evidence.json")
 fi
@@ -50,12 +47,14 @@ fi
 if [[ ${CI_FLEET_CONFIG_ONLY:-false} == true ]]; then exit 0; fi
 
 engine_ref=$(python3 -I -c 'import json; print(next(iter(json.load(open("fleet.json", encoding="utf-8"))["controllers"].values()))["engine_ref"])')
-if ./scripts/init.sh --organization test-company --project test-app --output "$temporary_directory/missing-engine.json"; then
+image_args=(--architecture amd64 --controller-image-digest "sha256:$(printf 'a%.0s' {1..64})" --runner-image-digest "sha256:$(printf 'b%.0s' {1..64})")
+if ./scripts/init.sh --organization test-company --project test-app "${image_args[@]}" \
+    --output "$temporary_directory/missing-engine.json" 2>"$temporary_directory/missing-engine-errors"; then
   echo 'initializer accepted a missing engine revision' >&2
   exit 1
 fi
+grep -F 'the following arguments are required: --engine-ref' "$temporary_directory/missing-engine-errors"
 test ! -e "$temporary_directory/missing-engine.json"
-image_args=(--architecture amd64 --controller-image-digest "sha256:$(printf 'a%.0s' {1..64})" --runner-image-digest "sha256:$(printf 'b%.0s' {1..64})")
 if ./scripts/init.sh --organization test-company --project test-app --registry BAD --engine-ref "$engine_ref" "${image_args[@]}" --output "$temporary_directory/invalid.json"; then
   echo 'initializer accepted an invalid registry' >&2
   exit 1

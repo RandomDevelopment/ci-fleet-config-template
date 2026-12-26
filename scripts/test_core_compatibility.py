@@ -8,6 +8,7 @@ from functools import cache
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -90,7 +91,7 @@ ALLOWED_STANDALONE_HASHES = {
         "dbcddbb04abf6e209fa86baf5475cdae81cac0a4a5d95ad300d978c3a86e99d3",
     ),
     "scripts/init.py": (
-        "d2b583fb84434dcf2faae0b429d13c1be66bfd010e922ef7fe1f2d1dd610c9b8",
+        "3399c65282f8d5c898dbb3c50725ed7b8e14357b645edabb9f23b6406c921188",
         "cae2c34239fe1d40218107072ce91ca1f3c0f23c841e8e9845150edb51fc859a",
     ),
     "scripts/validate.py": (
@@ -386,6 +387,54 @@ def verify_pinned_consumer_staging(core_root: Path | None) -> None:
         )
         if pinned_result.returncode:
             raise RuntimeError(f"pinned core validator rejected sidecar staging: {pinned_result.stderr}")
+
+        source = root / "adopter"
+        example = source / "examples/multi-host"
+        example.mkdir(parents=True)
+        (example / "fleet.json").write_bytes((ROOT / "examples/multi-host/fleet.json").read_bytes())
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(source), *args], text=True).strip()
+
+        def checkpoint():
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "test: stage evidence")
+            return git("rev-parse", "HEAD")
+
+        def check_adapter(base, expected_error=None):
+            for validator_root in (pinned, ROOT):
+                result = subprocess.run(
+                    ["bash", str(ROOT / "scripts/validate-local-configuration.sh")],
+                    env={**os.environ, "CI_FLEET_VALIDATION_ROOT": str(source), "CI_FLEET_VALIDATION_BASE": base,
+                         "CI_FLEET_VALIDATOR_ROOT": str(validator_root), "CI_FLEET_TEMPLATE_FIXTURES": "false",
+                         "CI_FLEET_CONFIG_ONLY": "true", "CI_FLEET_INITIALIZER_ONLY": "false",
+                         "CI_FLEET_STATIC_ENGINE_POLICY": str(validator_root == pinned).lower()},
+                    capture_output=True, text=True,
+                )
+                if expected_error is None:
+                    if result.returncode:
+                        raise RuntimeError(f"{validator_root} adapter rejected rollout: {result.stderr}")
+                elif result.returncode != 1 or expected_error not in result.stderr:
+                    raise RuntimeError(f"{validator_root} adapter expected {expected_error}: {result.stderr}")
+
+        git("init", "-q")
+        fleet = source / "fleet.json"
+        active = source / "engine-rollout-evidence.json"
+        pending = source / "next-engine-rollout-evidence.json"
+        fleet.write_text(json.dumps(previous))
+        active.write_text(json.dumps(evidence("1" * 40)))
+        unstaged = checkpoint()
+        pending.write_text(json.dumps(evidence("2" * 40)))
+        staged = checkpoint()
+        check_adapter(unstaged)
+        pending.write_text(json.dumps(evidence("1" * 40)))
+        check_adapter(unstaged, "must differ from the current controller engine_ref")
+        pending.unlink()
+        fleet.write_text(json.dumps(promoted))
+        active.write_text(json.dumps(evidence("2" * 40)))
+        checkpoint()
+        check_adapter(staged)
+        check_adapter(unstaged, "requires promotion of the matching managed-image engine evidence")
 
         validator = [sys.executable, str(ROOT / "scripts" / "validate.py"), "--skip-path-scan"]
         staging = subprocess.run(

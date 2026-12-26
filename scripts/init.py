@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from validate import Validation, validate_docker_network_policy
 
 
 ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE_SHA256 = "f2aa8dd318e745784e084199cb1c04835b850da88877aa0f86a07de0e2a2f1bc"
 ORG_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,38}$")
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -95,12 +97,7 @@ def main() -> int:
     registry = (args.registry or f"ghcr.io/{args.organization}").rstrip("/")
     output = args.output.resolve()
     if output.exists() and not args.force:
-        try:
-            current = json.loads(output.read_text(encoding="utf-8"))
-            example = current.get("organization", {}).get("slug") == "example-org"
-        except (json.JSONDecodeError, AttributeError):
-            example = False
-        if not example:
+        if output != ROOT / "fleet.json" or hashlib.sha256(output.read_bytes()).hexdigest() != EXAMPLE_SHA256:
             fail(f"{output} already exists; pass --force only if replacement is intentional")
 
     config = {

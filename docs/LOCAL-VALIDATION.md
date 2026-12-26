@@ -171,9 +171,10 @@ even for an empty range. It reuses matching line numbers for identical blobs
 only during that invocation.
 
 Choose a reviewed suite that supports the [managed-image migration](MANAGED-IMAGES.md).
-The engine checks current state. The template checks transitions against the
-committed predecessor, including active and pending evidence. A candidate
-cannot supply its own trusted validator.
+For established adopters, both the engine and the template check transitions
+against the committed predecessor. Each receives current and previous active
+and pending evidence when present. Use a reviewed engine that supports both
+pending evidence arguments. A candidate cannot supply its own trusted validator.
 
 The [pinned runner](../scripts/run_candidate_tests.py) runs the trusted
 inventory first. A changed test needs a new ID to run as a supplemental

@@ -61,8 +61,9 @@ Before starting, prepare:
    ```
 
    Use the target architecture and the two reviewed image config digests.
-   Run `./scripts/init.sh --help` for other options. Review an existing
-   configuration before using `--force` to replace it.
+   Run `./scripts/init.sh --help` for other options. Only the byte-for-byte
+   original `fleet.json` at the repository root can be replaced automatically.
+   Review any other existing output before using `--force` to replace it.
 
 2. Review the logical mappings in `fleet.json`. Keep the
    `engine-rollout-evidence.json` controller map empty for the first install
