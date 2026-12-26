@@ -573,82 +573,62 @@ class PolicyTests(unittest.TestCase):
         project = first_project(previous)
         project["repository"] = "sample-org/sample-app"
         previous["runner_pools"][project["ci_pool"]]["allowed_repositories"] = [project["repository"]]
-        active = {"schema_version": 1, "status_reporting_engine_capabilities": {
+        active = {
             name: {"engine_ref": "1" * 40, "status_reporting_config": True, "required_status_reporting": True}
-        }}
+        }
         staged = copy.deepcopy(previous)
         first_controller(staged)["engine_ref"] = "2" * 40
         enforced = copy.deepcopy(staged)
         enforced["managed_images"] = {"2" * 40: {"amd64": {
             "controller": "sha256:" + "a" * 64, "runner": "sha256:" + "b" * 64
         }}}
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-
-            def validate(before, after, current_evidence=active, *, pending=None, prior_pending=None):
-                for filename, value in (("previous.json", before), ("current.json", after),
-                                        ("previous-evidence.json", active), ("active.json", current_evidence)):
-                    (root / filename).write_text(json.dumps(value))
-                extra = []
-                for option, filename, value in (("--next-engine-rollout-evidence", "next.json", pending),
-                                                ("--previous-next-engine-rollout-evidence", "previous-next.json", prior_pending)):
-                    if value is not None:
-                        (root / filename).write_text(json.dumps(value))
-                        extra.extend((option, str(root / filename)))
-                return subprocess.run(
-                    [sys.executable, str(ROOT / "scripts/validate.py"), "--strict", "--skip-path-scan",
-                     "--config", str(root / "current.json"), "--previous-config", str(root / "previous.json"),
-                     "--rollout-evidence", str(root / "active.json"),
-                     "--previous-rollout-evidence", str(root / "previous-evidence.json"), *extra],
-                    capture_output=True, text=True)
-
-            for before, after in ((previous, staged), (staged, enforced)):
-                result = validate(before, after)
+        for before, after in ((previous, staged), (staged, enforced)):
+            result = self.rollout_cli(before, after, active, active)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires next-engine capability evidence from the previous integrated sidecar", result.stderr)
+        for before, after, error in (
+            (previous, previous, "requires at least one engine_ref change"),
+            (previous, enforced, "image-policy introduction must retain all manager-staging settings"),
+            (enforced, staged, "cannot be removed after image enforcement"),
+            ({"controllers": {}}, staged, "initial strict configuration requires reviewed image IDs"),
+        ):
+            with self.subTest(error=error):
+                result = self.rollout_cli(before, after, active, active)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("requires next-engine capability evidence from the previous integrated sidecar", result.stderr)
-            for before, after, error in (
-                (previous, previous, "requires at least one engine_ref change"),
-                (previous, enforced, "image-policy introduction must retain all manager-staging settings"),
-                (enforced, staged, "cannot be removed after image enforcement"),
-                ({"controllers": {}}, staged, "initial strict configuration requires reviewed image IDs"),
-            ):
-                with self.subTest(error=error):
-                    result = validate(before, after)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(error, result.stderr)
-            unrelated = copy.deepcopy(staged)
-            first_controller(unrelated)["max_runners"] += 1
-            result = validate(previous, unrelated)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("manager-only staging may change only engine_ref", result.stderr)
-            unrelated = copy.deepcopy(staged)
-            unrelated["runner_pools"][project["ci_pool"]]["capacity_budget"] += 1
-            result = validate(previous, unrelated)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("manager-only staging may change only controller engine_ref values", result.stderr)
-            result = validate(previous, staged, {"schema_version": 1, "status_reporting_engine_capabilities": {}})
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("must retain incumbent runtime capability evidence", result.stderr)
-            promoted = copy.deepcopy(active)
-            promoted["status_reporting_engine_capabilities"][name]["engine_ref"] = "2" * 40
-            for before, after in ((previous, staged), (staged, enforced)):
-                result = validate(before, after, pending=promoted, prior_pending=promoted)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                result = validate(before, after, pending=promoted)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("requires next-engine capability evidence from the previous integrated sidecar", result.stderr)
-            result = validate(previous, staged, prior_pending=promoted)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("must retain pending next-engine evidence", result.stderr)
-            admitted = copy.deepcopy(previous)
-            first_controller(admitted)["docker_storage_retention"] = {"exclusive_fleet_daemon": True}
-            admitted_staging = copy.deepcopy(staged)
-            first_controller(admitted_staging)["docker_storage_retention"] = {"exclusive_fleet_daemon": True}
-            result = validate(admitted, admitted_staging)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("must be removed in an earlier commit before changing engine_ref", result.stderr)
-            result = validate(enforced, enforced, promoted, prior_pending=promoted)
+                self.assertIn(error, result.stderr)
+        unrelated = copy.deepcopy(staged)
+        first_controller(unrelated)["max_runners"] += 1
+        result = self.rollout_cli(previous, unrelated, active, active)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("manager-only staging may change only engine_ref", result.stderr)
+        unrelated = copy.deepcopy(staged)
+        unrelated["runner_pools"][project["ci_pool"]]["capacity_budget"] += 1
+        result = self.rollout_cli(previous, unrelated, active, active)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("manager-only staging may change only controller engine_ref values", result.stderr)
+        result = self.rollout_cli(previous, staged, active, {})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must retain incumbent runtime capability evidence", result.stderr)
+        promoted = copy.deepcopy(active)
+        promoted[name]["engine_ref"] = "2" * 40
+        for before, after in ((previous, staged), (staged, enforced)):
+            result = self.rollout_cli(before, after, active, active, promoted, promoted)
             self.assertEqual(result.returncode, 0, result.stderr)
+            result = self.rollout_cli(before, after, active, active, current_pending=promoted)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires next-engine capability evidence from the previous integrated sidecar", result.stderr)
+        result = self.rollout_cli(previous, staged, active, active, promoted)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must retain pending next-engine evidence", result.stderr)
+        admitted = copy.deepcopy(previous)
+        first_controller(admitted)["docker_storage_retention"] = {"exclusive_fleet_daemon": True}
+        admitted_staging = copy.deepcopy(staged)
+        first_controller(admitted_staging)["docker_storage_retention"] = {"exclusive_fleet_daemon": True}
+        result = self.rollout_cli(admitted, admitted_staging, active, active)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be removed in an earlier commit before changing engine_ref", result.stderr)
+        result = self.rollout_cli(enforced, enforced, active, promoted, promoted)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_bootstrap_requires_target_capabilities_before_staging_and_activation(self) -> None:
         for settings, capabilities in (
@@ -1332,45 +1312,22 @@ class PolicyTests(unittest.TestCase):
             "default_address_pools": [{"base": "198.51.100.0/24", "size": 28}],
         }
         evidence = {
-            "schema_version": 1,
-            "status_reporting_engine_capabilities": {
-                controller_name: {
-                    "engine_ref": "2" * 40,
-                    "status_reporting_config": True,
-                    "required_status_reporting": False,
-                    "docker_network_policy_config": True,
-                }
-            },
+            controller_name: {
+                "engine_ref": "2" * 40,
+                "status_reporting_config": True,
+                "required_status_reporting": False,
+                "docker_network_policy_config": True,
+            }
         }
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("previous.json", previous),
-                ("current.json", current),
-                ("evidence.json", evidence),
-                ("previous-evidence.json", {"schema_version": 1, "status_reporting_engine_capabilities": {}}),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            command = [
-                sys.executable,
-                str(ROOT / "scripts" / "validate.py"),
-                "--config", str(root / "current.json"),
-                "--previous-config", str(root / "previous.json"),
-                "--rollout-evidence", str(root / "evidence.json"),
-                "--previous-rollout-evidence", str(root / "previous-evidence.json"),
-                "--skip-path-scan",
-            ]
-            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("later commit", result.stderr)
+        result = self.rollout_cli(previous, current, {}, evidence, strict=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("later commit", result.stderr)
 
-            previous = copy.deepcopy(current)
-            first_controller(previous).pop("status_reporting")
-            first_controller(previous).pop("docker_network_policy")
-            (root / "previous.json").write_text(json.dumps(previous), encoding="utf-8")
-            (root / "previous-evidence.json").write_text(json.dumps(evidence), encoding="utf-8")
-            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
+        previous = copy.deepcopy(current)
+        first_controller(previous).pop("status_reporting")
+        first_controller(previous).pop("docker_network_policy")
+        result = self.rollout_cli(previous, current, evidence, evidence, strict=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
         invalid = copy.deepcopy(current)
         first_controller(invalid)["status_reporting"] = None
@@ -1395,50 +1352,26 @@ class PolicyTests(unittest.TestCase):
 
         def evidence(engine_ref: str) -> dict:
             return {
-                "schema_version": 1,
-                "status_reporting_engine_capabilities": {
-                    controller_name: {
-                        "engine_ref": engine_ref,
-                        "status_reporting_config": True,
-                        "required_status_reporting": True,
-                        "docker_network_policy_config": True,
-                    }
-                },
+                controller_name: {
+                    "engine_ref": engine_ref,
+                    "status_reporting_config": True,
+                    "required_status_reporting": True,
+                    "docker_network_policy_config": True,
+                }
             }
 
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("previous.json", previous),
-                ("current.json", current),
-                ("previous-evidence.json", evidence("1" * 40)),
-                ("current-evidence.json", evidence("2" * 40)),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            command = [
-                sys.executable,
-                str(ROOT / "scripts" / "validate.py"),
-                "--config", str(root / "current.json"),
-                "--previous-config", str(root / "previous.json"),
-                "--rollout-evidence", str(root / "current-evidence.json"),
-                "--previous-rollout-evidence", str(root / "previous-evidence.json"),
-                "--next-engine-rollout-evidence", str(root / "current-evidence.json"),
-                "--skip-path-scan",
-            ]
-            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn(
-                "requires next-engine capability evidence from the previous integrated sidecar",
-                result.stderr,
-            )
+        active = evidence("1" * 40)
+        target = evidence("2" * 40)
+        result = self.rollout_cli(previous, current, active, target, current_pending=target, strict=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "requires next-engine capability evidence from the previous integrated sidecar",
+            result.stderr,
+        )
 
-            (root / "previous-evidence.json").write_text(
-                json.dumps({"schema_version": 1, "status_reporting_engine_capabilities": {}}),
-                encoding="utf-8",
-            )
-            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("requires Docker network policy configuration capability evidence", result.stderr)
+        result = self.rollout_cli(previous, current, {}, target, current_pending=target, strict=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires Docker network policy configuration capability evidence", result.stderr)
 
     def test_staged_next_engine_evidence_permits_later_promotion(self) -> None:
         previous = copy.deepcopy(reference_config())
@@ -1466,142 +1399,45 @@ class PolicyTests(unittest.TestCase):
             "docker_network_policy_config": True,
             "docker_default_bridge_cidr_config": True,
         }
+        incumbent = {controller_name: active}
+        target = {controller_name: {**active, "engine_ref": "2" * 40}}
+        staging = self.rollout_cli(previous, previous, incumbent, incumbent, current_pending=target, strict=False)
+        self.assertEqual(staging.returncode, 0, staging.stderr)
+        promotion = self.rollout_cli(previous, promoted, incumbent, target, target, strict=False)
+        self.assertEqual(promotion.returncode, 0, promotion.stderr)
 
-        def evidence(record: dict) -> dict:
-            return {
-                "schema_version": 1,
-                "status_reporting_engine_capabilities": {controller_name: record},
-            }
+        empty = self.rollout_cli(previous, promoted, incumbent, target, target, {}, strict=False)
+        self.assertNotEqual(empty.returncode, 0)
+        self.assertIn("must contain at least one staged record", empty.stderr)
 
-        active_evidence = evidence(active)
-        next_evidence = evidence({**active, "engine_ref": "2" * 40})
-        promoted_evidence = evidence({**active, "engine_ref": "2" * 40})
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("previous.json", previous),
-                ("promoted.json", promoted),
-                ("active-evidence.json", active_evidence),
-                ("next-evidence.json", next_evidence),
-                ("empty-next-evidence.json", {
-                    "schema_version": 1,
-                    "status_reporting_engine_capabilities": {},
-                }),
-                ("promoted-evidence.json", promoted_evidence),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            base_command = [sys.executable, str(ROOT / "scripts" / "validate.py"), "--skip-path-scan"]
-            staging = subprocess.run(
-                [
-                    *base_command,
-                    "--config", str(root / "previous.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "active-evidence.json"),
-                    "--previous-rollout-evidence", str(root / "active-evidence.json"),
-                    "--next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            self.assertEqual(staging.returncode, 0, staging.stderr)
+        retained = self.rollout_cli(previous, promoted, incumbent, target, target, target, strict=False)
+        self.assertNotEqual(retained.returncode, 0)
+        self.assertIn("remove the promoted record from the sidecar", retained.stderr)
 
-            promotion_command = [
-                *base_command,
-                "--config", str(root / "promoted.json"),
-                "--previous-config", str(root / "previous.json"),
-                "--rollout-evidence", str(root / "promoted-evidence.json"),
-                "--previous-rollout-evidence", str(root / "active-evidence.json"),
-            ]
-            promotion = subprocess.run(
-                [
-                    *promotion_command,
-                    "--previous-next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            self.assertEqual(promotion.returncode, 0, promotion.stderr)
+        missing = self.rollout_cli(previous, promoted, incumbent, target, strict=False)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("previous integrated sidecar", missing.stderr)
 
-            empty = subprocess.run(
-                [
-                    *promotion_command,
-                    "--next-engine-rollout-evidence", str(root / "empty-next-evidence.json"),
-                    "--previous-next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            self.assertNotEqual(empty.returncode, 0)
-            self.assertIn("must contain at least one staged record", empty.stderr)
+        invalid = copy.deepcopy(incumbent)
+        invalid[controller_name]["engine_ref"] = "9" * 40
+        nonintegrated = self.rollout_cli(previous, promoted, invalid, target, target, strict=False)
+        self.assertNotEqual(nonintegrated.returncode, 0)
+        self.assertIn("must match the previous integrated controller engine_ref", nonintegrated.stderr)
 
-            retained = subprocess.run(
-                [
-                    *promotion_command,
-                    "--next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                    "--previous-next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            self.assertNotEqual(retained.returncode, 0)
-            self.assertIn("remove the promoted record from the sidecar", retained.stderr)
-
-            missing = subprocess.run(
-                promotion_command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            self.assertNotEqual(missing.returncode, 0)
-            self.assertIn("previous integrated sidecar", missing.stderr)
-
-            invalid = copy.deepcopy(active_evidence)
-            invalid["status_reporting_engine_capabilities"][controller_name]["engine_ref"] = "9" * 40
-            (root / "invalid-active-evidence.json").write_text(json.dumps(invalid), encoding="utf-8")
-            nonintegrated = subprocess.run(
-                [
-                    *base_command,
-                    "--config", str(root / "promoted.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "promoted-evidence.json"),
-                    "--previous-rollout-evidence", str(root / "invalid-active-evidence.json"),
-                    "--previous-next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            self.assertNotEqual(nonintegrated.returncode, 0)
-            self.assertIn("must match the previous integrated controller engine_ref", nonintegrated.stderr)
-
-            for capability, expected in (
-                ("engine_ref", "requires next-engine capability evidence from the previous integrated sidecar"),
-                ("status_reporting_config", "requires status-reporting configuration capability evidence"),
-                ("required_status_reporting", "requires required status-reporting rollout evidence"),
-                ("docker_network_policy_config", "requires Docker network policy configuration capability evidence"),
-                ("docker_default_bridge_cidr_config", "requires default bridge CIDR capability evidence"),
-            ):
-                with self.subTest(capability=capability):
-                    invalid = copy.deepcopy(next_evidence)
-                    record = invalid["status_reporting_engine_capabilities"][controller_name]
-                    record[capability] = "3" * 40 if capability == "engine_ref" else False
-                    (root / "invalid-next-evidence.json").write_text(json.dumps(invalid), encoding="utf-8")
-                    insufficient = subprocess.run(
-                        [
-                            *promotion_command,
-                            "--previous-next-engine-rollout-evidence",
-                            str(root / "invalid-next-evidence.json"),
-                        ],
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                    )
-                    self.assertNotEqual(insufficient.returncode, 0)
-                    self.assertIn(expected, insufficient.stderr)
+        for capability, expected in (
+            ("engine_ref", "requires next-engine capability evidence from the previous integrated sidecar"),
+            ("status_reporting_config", "requires status-reporting configuration capability evidence"),
+            ("required_status_reporting", "requires required status-reporting rollout evidence"),
+            ("docker_network_policy_config", "requires Docker network policy configuration capability evidence"),
+            ("docker_default_bridge_cidr_config", "requires default bridge CIDR capability evidence"),
+        ):
+            with self.subTest(capability=capability):
+                invalid = copy.deepcopy(target)
+                record = invalid[controller_name]
+                record[capability] = "3" * 40 if capability == "engine_ref" else False
+                insufficient = self.rollout_cli(previous, promoted, incumbent, target, invalid, strict=False)
+                self.assertNotEqual(insufficient.returncode, 0)
+                self.assertIn(expected, insufficient.stderr)
 
     def test_network_only_staged_next_engine_evidence_permits_later_promotion(self) -> None:
         previous = copy.deepcopy(reference_config())
@@ -1624,50 +1460,11 @@ class PolicyTests(unittest.TestCase):
             "required_status_reporting": False,
             "docker_network_policy_config": True,
         }
-        evidence = lambda record: {
-            "schema_version": 1,
-            "status_reporting_engine_capabilities": {controller_name: record},
-        }
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("previous.json", previous),
-                ("promoted.json", promoted),
-                ("active-evidence.json", evidence(active)),
-                ("next-evidence.json", evidence({**active, "engine_ref": "2" * 40})),
-                ("promoted-evidence.json", evidence({**active, "engine_ref": "2" * 40})),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            command = [sys.executable, str(ROOT / "scripts" / "validate.py"), "--skip-path-scan"]
-            staging = subprocess.run(
-                [
-                    *command,
-                    "--config", str(root / "previous.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "active-evidence.json"),
-                    "--previous-rollout-evidence", str(root / "active-evidence.json"),
-                    "--next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            promotion = subprocess.run(
-                [
-                    *command,
-                    "--config", str(root / "promoted.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "promoted-evidence.json"),
-                    "--previous-rollout-evidence", str(root / "active-evidence.json"),
-                    "--previous-next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-
+        incumbent = {controller_name: active}
+        target = {controller_name: {**active, "engine_ref": "2" * 40}}
+        staging = self.rollout_cli(previous, previous, incumbent, incumbent, current_pending=target, strict=False)
         self.assertEqual(staging.returncode, 0, staging.stderr)
+        promotion = self.rollout_cli(previous, promoted, incumbent, target, target, strict=False)
         self.assertEqual(promotion.returncode, 0, promotion.stderr)
 
     def test_status_only_disabled_staged_next_engine_evidence_permits_later_promotion(self) -> None:
@@ -1686,55 +1483,18 @@ class PolicyTests(unittest.TestCase):
 
         def evidence(engine_ref: str) -> dict:
             return {
-                "schema_version": 1,
-                "status_reporting_engine_capabilities": {
-                    controller_name: {
-                        "engine_ref": engine_ref,
-                        "status_reporting_config": True,
-                        "required_status_reporting": False,
-                    }
-                },
+                controller_name: {
+                    "engine_ref": engine_ref,
+                    "status_reporting_config": True,
+                    "required_status_reporting": False,
+                }
             }
 
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("previous.json", previous),
-                ("promoted.json", promoted),
-                ("active-evidence.json", evidence("1" * 40)),
-                ("next-evidence.json", evidence("2" * 40)),
-                ("promoted-evidence.json", evidence("2" * 40)),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            command = [sys.executable, str(ROOT / "scripts" / "validate.py"), "--skip-path-scan"]
-            staging = subprocess.run(
-                [
-                    *command,
-                    "--config", str(root / "previous.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "active-evidence.json"),
-                    "--previous-rollout-evidence", str(root / "active-evidence.json"),
-                    "--next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            promotion = subprocess.run(
-                [
-                    *command,
-                    "--config", str(root / "promoted.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "promoted-evidence.json"),
-                    "--previous-rollout-evidence", str(root / "active-evidence.json"),
-                    "--previous-next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-
+        incumbent = evidence("1" * 40)
+        target = evidence("2" * 40)
+        staging = self.rollout_cli(previous, previous, incumbent, incumbent, current_pending=target, strict=False)
         self.assertEqual(staging.returncode, 0, staging.stderr)
+        promotion = self.rollout_cli(previous, promoted, incumbent, target, target, strict=False)
         self.assertEqual(promotion.returncode, 0, promotion.stderr)
 
     def test_rollout_fixtures_ignore_additional_adopter_controllers(self) -> None:
@@ -1896,39 +1656,13 @@ class PolicyTests(unittest.TestCase):
         previous["controllers"] = []
 
         evidence = {
-            "schema_version": 1,
-            "status_reporting_engine_capabilities": {
-                controller_name: {
-                    "engine_ref": engine_ref,
-                    "status_reporting_config": False,
-                    "required_status_reporting": False,
-                }
-            },
+            controller_name: {
+                "engine_ref": engine_ref,
+                "status_reporting_config": False,
+                "required_status_reporting": False,
+            }
         }
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("current.json", config),
-                ("previous.json", previous),
-                ("evidence.json", evidence),
-                ("previous-next-evidence.json", evidence),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "validate.py"),
-                    "--config", str(root / "current.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "evidence.json"),
-                    "--previous-rollout-evidence", str(root / "evidence.json"),
-                    "--previous-next-engine-rollout-evidence", str(root / "previous-next-evidence.json"),
-                    "--skip-path-scan",
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+        result = self.rollout_cli(previous, config, evidence, evidence, evidence, strict=False)
 
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("Traceback", result.stderr)

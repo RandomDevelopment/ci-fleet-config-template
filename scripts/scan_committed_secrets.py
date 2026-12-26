@@ -53,14 +53,8 @@ def scan_blob(batch: subprocess.Popen, oid: bytes) -> list[int]:
 def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
-    git_root = Path(
-        subprocess.run(
-            ["git", "-C", str(repository), "rev-parse", "--show-toplevel"],
-            check=True,
-            stdout=subprocess.PIPE,
-            text=True,
-        ).stdout.strip()
-    ).resolve()
+    git = ["git", "-C", str(repository)]
+    git_root = Path(subprocess.check_output([*git, "rev-parse", "--show-toplevel"], text=True).strip()).resolve()
     if not repository.is_relative_to(git_root):
         raise ValueError("scan directory is outside the Git worktree")
     if args.commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.commit):
@@ -71,17 +65,11 @@ def main() -> int:
         return 2
     commits: list[str | None] = [args.commit]
     if args.commit_range:
-        commits = subprocess.run(
-            ["git", "-C", str(repository), "rev-list", "--reverse", args.commit_range],
-            check=True,
-            stdout=subprocess.PIPE,
-            text=True,
-        ).stdout.splitlines()
+        commits = subprocess.check_output([*git, "rev-list", "--reverse", args.commit_range], text=True).splitlines()
         selected_head = args.commit_range.rsplit("..", 1)[-1]
         if selected_head not in commits:
             commits.append(selected_head)
     findings: set[str] = set()
-    git = ["git", "-C", str(repository)]
     matches: dict[bytes, list[int]] = {}
     with subprocess.Popen([*git, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as batch:
         for commit in commits:

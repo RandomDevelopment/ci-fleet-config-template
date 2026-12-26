@@ -91,11 +91,11 @@ ALLOWED_STANDALONE_HASHES = {
         "dbcddbb04abf6e209fa86baf5475cdae81cac0a4a5d95ad300d978c3a86e99d3",
     ),
     "scripts/init.py": (
-        "3399c65282f8d5c898dbb3c50725ed7b8e14357b645edabb9f23b6406c921188",
+        "c162edeb88990a48b8e3061967466186bc15eab565aca185b75294fbb65823bb",
         "cae2c34239fe1d40218107072ce91ca1f3c0f23c841e8e9845150edb51fc859a",
     ),
     "scripts/validate.py": (
-        "03054389394c2cfde9a41aeffe0e5635df22872fd1b2a83b7f673ef91e4c0652",
+        "554a4a374d9e0dafbe81a5e458097d4aeca13d8299159ab79cc84b7fbbe51fca",
         "bc2398b470625939b6228146b3ad2bae768244d58b1b7e2c47e4be2764a54ca9",
     ),
 }
@@ -577,38 +577,26 @@ def main() -> int:
             f"missing={sorted(STANDALONE_FILES - optional_files - actual_files)} "
             f"unexpected={sorted(actual_files - STANDALONE_FILES)}"
         )
-    for relative in EXACT_FILES:
+    for relative in (*EXACT_FILES, *CONFIG_FILES):
         standalone = (args.standalone_root / relative).read_bytes()
         embedded = core_bytes(relative, args.core_root)
-        if standalone != embedded:
-            digest = hashlib.sha256(standalone).hexdigest()
-            allowed = ALLOWED_STANDALONE_HASHES.get(relative)
-            if allowed and allowed[0] == digest:
-                core_digest = hashlib.sha256(embedded).hexdigest()
-                if allowed[1] == core_digest:
-                    used_allowlist.add(relative)
-                else:
-                    errors.append(f"{relative}: reviewed core bytes differ; core sha256={core_digest}")
-            else:
-                errors.append(f"{relative}: differs from ci-fleet {CORE_COMMIT}; standalone sha256={digest}")
-    for relative in CONFIG_FILES:
-        standalone_raw = (args.standalone_root / relative).read_bytes()
-        standalone = normalized_config(standalone_raw)
-        embedded_raw = core_bytes(relative, args.core_root)
-        embedded = normalized_config(embedded_raw)
-        if standalone != embedded:
-            digest = hashlib.sha256(standalone_raw).hexdigest()
-            allowed = ALLOWED_STANDALONE_HASHES.get(relative)
-            if allowed and allowed[0] == digest:
-                core_digest = hashlib.sha256(embedded_raw).hexdigest()
-                if allowed[1] == core_digest:
-                    used_allowlist.add(relative)
-                else:
-                    errors.append(f"{relative}: reviewed core bytes differ; core sha256={core_digest}")
-            else:
-                errors.append(
-                    f"{relative}: differs beyond the example engine_ref; standalone sha256={digest}"
-                )
+        if relative in CONFIG_FILES:
+            if normalized_config(standalone) == normalized_config(embedded):
+                continue
+            difference = "differs beyond the example engine_ref"
+        elif standalone == embedded:
+            continue
+        else:
+            difference = f"differs from ci-fleet {CORE_COMMIT}"
+        digest = hashlib.sha256(standalone).hexdigest()
+        core_digest = hashlib.sha256(embedded).hexdigest()
+        allowed = ALLOWED_STANDALONE_HASHES.get(relative)
+        if not allowed or allowed[0] != digest:
+            errors.append(f"{relative}: {difference}; standalone sha256={digest}")
+        elif allowed[1] != core_digest:
+            errors.append(f"{relative}: reviewed core bytes differ; core sha256={core_digest}")
+        else:
+            used_allowlist.add(relative)
     unused_allowlist = sorted(ALLOWED_STANDALONE_HASHES.keys() - used_allowlist)
     if unused_allowlist:
         errors.append(f"unused standalone hash allowlist entries: {unused_allowlist}")
