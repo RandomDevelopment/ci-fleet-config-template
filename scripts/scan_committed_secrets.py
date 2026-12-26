@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,28 +67,40 @@ def main() -> int:
         if selected_head not in commits:
             commits.append(selected_head)
     findings: set[str] = set()
+
+    @cache
+    def matching_lines(revision: str) -> set[int]:
+        data = subprocess.run(
+            ["git", "-C", str(repository), "cat-file", "blob", revision],
+            check=True,
+            stdout=subprocess.PIPE,
+        ).stdout
+        return {data.count(b"\n", 0, match.start()) + 1 for match in PATTERN.finditer(data)}
+
     for commit in commits:
         listing = ["git", "-C", str(repository)]
-        listing += ["ls-tree", "-rz", "--name-only", commit] if commit else ["ls-files", "-z"]
+        listing += ["ls-tree", "-rz", commit] if commit else ["ls-files", "-z"]
         tracked = subprocess.run(listing, check=True, stdout=subprocess.PIPE).stdout.split(b"\0")
         for raw in tracked:
             if not raw:
                 continue
+            if commit:
+                header, raw = raw.split(b"\t", 1)
+                _, kind, oid = header.split()
+                if kind != b"blob":
+                    raise ValueError("expected a blob in the commit tree")
             relative = raw.decode("utf-8")
             prefix = f"{commit}:" if args.commit_range else ""
             if FORBIDDEN_FILENAMES.search(relative) or any(
                 part.lower() in FORBIDDEN_DIRECTORIES for part in Path(relative).parts[:-1]
             ):
                 findings.add(f"{prefix}{relative}: forbidden secret-bearing path")
-            object_path = relative if git_prefix == "." else f"{git_prefix}/{relative}"
-            revision = f"{commit}:{object_path}" if commit else f":{object_path}"
-            data = subprocess.run(
-                ["git", "-C", str(repository), "cat-file", "blob", revision],
-                check=True,
-                stdout=subprocess.PIPE,
-            ).stdout
-            for match in PATTERN.finditer(data):
-                line = data.count(b"\n", 0, match.start()) + 1
+            if commit:
+                revision = oid.decode("ascii")
+            else:
+                object_path = relative if git_prefix == "." else f"{git_prefix}/{relative}"
+                revision = f":{object_path}"
+            for line in matching_lines(revision):
                 findings.add(f"{prefix}{relative}:{line}")
             if commit is None:
                 working_path = repository / relative

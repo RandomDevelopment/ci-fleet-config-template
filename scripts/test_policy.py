@@ -2619,7 +2619,11 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
             subprocess.run(["git", "-C", str(repository), "commit", "-qm", "add leak"], check=True)
             leaked = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
-            leak.unlink()
+            renamed = repository / "renamed\tfile.txt"
+            leak.rename(renamed)
+            subprocess.run(["git", "-C", str(repository), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(repository), "commit", "-qm", "rename leak"], check=True)
+            renamed.unlink()
             subprocess.run(["git", "-C", str(repository), "add", "-u"], check=True)
             subprocess.run(["git", "-C", str(repository), "commit", "-qm", "remove leak"], check=True)
             head = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
@@ -2633,6 +2637,8 @@ class PolicyTests(unittest.TestCase):
                     )
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("temporary-leak.txt:1", result.stderr)
+                    if revision.endswith(head):
+                        self.assertIn("renamed\tfile.txt:1", result.stderr)
 
     def test_committed_secret_scanner_rejects_historical_forbidden_paths(self) -> None:
         scanner = ROOT / "scripts" / "scan_committed_secrets.py"
