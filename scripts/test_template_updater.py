@@ -60,8 +60,7 @@ class UpdaterTests(unittest.TestCase):
         self.directory = Path(self.temporary.name)
         self.template = self.directory / "template"
         self.adopter = self.directory / "adopter"
-        self.original_cwd = Path.cwd()
-        self.addCleanup(os.chdir, self.original_cwd)
+        self.addCleanup(os.chdir, Path.cwd())
         for repository in (self.template, self.adopter):
             repository.mkdir()
             os.chdir(repository)
@@ -197,32 +196,30 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual((self.adopter / "validator.txt").read_text(), "original\n")
         self.assertFalse(sentinel.exists())
 
-    def test_managed_image_contract_change_requires_manual_migration_with_schema_v3(self) -> None:
-        self.compatibility["template_contract"].pop("managed_images")
+    def check_manual_migration(self, field: str, value: str, validator: str) -> str:
         self.write(self.template, "template-compatibility.json", self.compatibility)
         baseline = self.release("v1.3.0")
-        self.compatibility["template_contract"]["managed_images"] = "required-for-fresh-strict-configurations"
+        self.compatibility["template_contract"][field] = value
         self.write(self.template, "template-compatibility.json", self.compatibility)
-        self.write(self.template, "validator.txt", "must not import a partial migration\n")
+        self.write(self.template, "validator.txt", validator)
         target = self.release("v1.4.0")
         proposed, reasons = updater.prepare_tree(self.head, baseline, target)
         self.assertTrue(any("Managed-image policy changed" in reason for reason in reasons), reasons)
-        self.assertEqual(updater.read_file(proposed, "validator.txt"), "original")
-        self.assertEqual(updater.read_file(proposed, "fleet.json"), updater.read_file(self.head, "fleet.json"))
-        self.assertEqual(updater.read_file(proposed, "TEMPLATE_RELEASE"), updater.read_file(self.head, "TEMPLATE_RELEASE"))
+        for path in ("fleet.json", "TEMPLATE_RELEASE"):
+            self.assertEqual(updater.read_file(proposed, path), updater.read_file(self.head, path))
+        return updater.read_file(proposed, "validator.txt")
+
+    def test_managed_image_contract_change_requires_manual_migration_with_schema_v3(self) -> None:
+        self.compatibility["template_contract"].pop("managed_images")
+        validator = self.check_manual_migration(
+            "managed_images", "required-for-fresh-strict-configurations", "must not import a partial migration\n")
+        self.assertEqual(validator, "original")
 
     def test_managed_image_identity_semantics_require_manual_import(self) -> None:
         self.compatibility["template_contract"].pop("managed_image_identity", None)
-        self.write(self.template, "template-compatibility.json", self.compatibility)
-        baseline = self.release("v1.3.0")
-        self.compatibility["template_contract"]["managed_image_identity"] = "runtime-source-capability"
-        self.write(self.template, "template-compatibility.json", self.compatibility)
-        self.write(self.template, "validator.txt", "portable identity migration\n")
-        target = self.release("v1.4.0")
-        proposed, reasons = updater.prepare_tree(self.head, baseline, target)
-        self.assertTrue(any("Managed-image policy changed" in reason for reason in reasons), reasons)
-        for path in ("validator.txt", "fleet.json", "TEMPLATE_RELEASE"):
-            self.assertEqual(updater.read_file(proposed, path), updater.read_file(self.head, path))
+        validator = self.check_manual_migration(
+            "managed_image_identity", "runtime-source-capability", "portable identity migration\n")
+        self.assertEqual(validator, updater.read_file(self.head, "validator.txt"))
 
     def test_three_way_merge_keeps_nonconflicting_local_edits_and_template_deletions(self) -> None:
         self.write(self.template, "shared.txt", "first\nmiddle\nlast\n")
@@ -288,7 +285,6 @@ class UpdaterTests(unittest.TestCase):
         for change in ("v1-to-v2", "deployer-pin"):
             with self.subTest(change=change):
                 baseline = json.loads(json.dumps(self.baseline))
-                candidate = json.loads(json.dumps(target))
                 if change == "v1-to-v2":
                     baseline["compatibility"]["deployment_policy_boundary"] = {
                         "version": 1, "status": "logical-inventory-only",
@@ -297,7 +293,7 @@ class UpdaterTests(unittest.TestCase):
                 else:
                     previous_deployer = baseline["compatibility"]["deployment_policy_boundary"]["standalone_deployer"]
                     previous_deployer["reviewed_core"]["commit"] = "689c7c00deb0eebcb25f2284334a9f7168a25575"
-                proposed, reasons = updater.prepare_tree(self.head, baseline, candidate)
+                proposed, reasons = updater.prepare_tree(self.head, baseline, target)
                 self.assertEqual(reasons, ["Deployment policy compatibility changed; review the new boundary manually."])
                 self.assertEqual(updater.tree(proposed).keys() - updater.tree(self.head).keys(), {updater.STATUS})
                 for path, entry in updater.tree(self.head).items():

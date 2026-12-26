@@ -143,8 +143,7 @@ def prepare_compatibility_inputs(root: Path) -> tuple[Path, Path]:
 
 def normalized_config(raw: bytes) -> dict:
     value = json.loads(raw)
-    # Intentional standalone difference: issue #12 preserves the older reviewed
-    # example engine pin. Every other embedded configuration value must match.
+    # Compare configuration values independently of each repository's engine pin.
     for controller in value["controllers"].values():
         controller.pop("engine_ref", None)
     return value
@@ -382,9 +381,7 @@ def verify_pinned_consumer_staging(core_root: Path | None) -> None:
                 "--tree-paths", str(tree_paths),
                 "--rollout-evidence", str(root / "active-evidence.json"),
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            capture_output=True, text=True,
         )
         if pinned_result.returncode:
             raise RuntimeError(f"pinned core validator rejected sidecar staging: {pinned_result.stderr}")
@@ -447,9 +444,7 @@ def verify_pinned_consumer_staging(core_root: Path | None) -> None:
                 "--previous-rollout-evidence", str(root / "active-evidence.json"),
                 "--next-engine-rollout-evidence", str(root / "next-engine-rollout-evidence.json"),
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            capture_output=True, text=True,
         )
         if staging.returncode:
             raise RuntimeError(f"standalone validator rejected sidecar staging: {staging.stderr}")
@@ -466,17 +461,13 @@ def verify_pinned_consumer_staging(core_root: Path | None) -> None:
                 "--previous-next-engine-rollout-evidence",
                 str(root / "next-engine-rollout-evidence.json"),
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            capture_output=True, text=True,
         )
         if promotion.returncode:
             raise RuntimeError(f"standalone validator rejected staged promotion: {promotion.stderr}")
         missing_sidecar = subprocess.run(
             promotion_command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            capture_output=True, text=True,
         )
         if missing_sidecar.returncode == 0 or "previous integrated sidecar" not in missing_sidecar.stderr:
             raise RuntimeError("standalone validator accepted promotion without prior sidecar evidence")

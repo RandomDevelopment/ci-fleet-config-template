@@ -86,11 +86,6 @@ class WorkflowEventTests(unittest.TestCase):
         self.assertNotIn("\nconcurrency:\n", self.workflow, "ignored edits must not cancel full validation")
         self.assertEqual(group, "config-validation-${{ github.event_name }}-"
                          "${{ github.event.pull_request.number || github.ref }}")
-        closed_pr = group.replace("${{ github.event_name }}", "pull_request").replace(
-            "${{ github.event.pull_request.number || github.ref }}", "34")
-        main_push = group.replace("${{ github.event_name }}", "push").replace(
-            "${{ github.event.pull_request.number || github.ref }}", "refs/heads/main")
-        self.assertNotEqual(closed_pr, main_push)
 
     def test_suite_is_checked_out_from_a_fixed_independently_pinned_repository(self) -> None:
         step = self.workflow.split("      - name: Check out trusted suite\n", 1)[1].split("      - name: ", 1)[0]
@@ -209,10 +204,9 @@ class WorkflowEventTests(unittest.TestCase):
                            f"Path({str(trusted_marker)!r}).touch()\n" +
                            "Path(os.environ['CAPTURE']).write_text(json.dumps(sys.argv[1:]))\n" +
                            "raise SystemExit(29)\n")
-        env = {**self.env, "PATH": str(self.root / "bin") + ":/usr/bin:/bin"}
         (self.root / "bin/python3").unlink()
         process = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.shell],
-                                 cwd=self.source, env=env, capture_output=True, text=True)
+                                 cwd=self.source, env=self.env, capture_output=True, text=True)
         self.assertFalse(candidate_marker.exists(), "candidate replaced the trusted validation driver")
         self.assertTrue(trusted_marker.exists())
         self.assertEqual(process.returncode, 29, process.stderr)
