@@ -4,7 +4,7 @@ This repository stores deployment relationships and policy, not credentials.
 
 Never commit passwords, tokens, private keys, GitHub App keys, SSH keys, TLS keys, production `.env` files, database connection strings containing credentials, cookies, or cloud credentials. A private repository is not a secret manager.
 
-Validation rejects files with a `.keystore` extension regardless of letter case or file contents.
+Validation rejects files with a `.keystore` extension regardless of letter case or file contents. Keep host-local files such as `host.env` and `ci-fleet.env` out of Git; ignore rules and validation both treat those names as secret-bearing.
 
 Configuration may list required secret **names**, such as `DATABASE_URL`, because their values live in GitHub Environments, root-owned host files, or an external secret manager.
 

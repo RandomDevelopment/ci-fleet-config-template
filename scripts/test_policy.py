@@ -7,6 +7,7 @@ import copy
 import http.client
 import ipaddress
 import json
+import os
 import re
 import shlex
 import shutil
@@ -64,6 +65,64 @@ def first_project(config: dict) -> dict:
 
 def first_controller(config: dict) -> dict:
     return next(iter(config["controllers"].values()))
+
+
+SECRET_BEARING_IGNORE_PATHS = (
+    ".env",
+    ".ENV",
+    ".env.example",
+    ".env.local",
+    "host.env",
+    "HOST.ENV",
+    "ci-fleet.env",
+    "CI-FLEET.ENV",
+    "nested/host.env",
+    "nested/ci-fleet.env",
+    "id.key",
+    "id.KEY",
+    "cert.pem",
+    "cert.PEM",
+    "store.p12",
+    "store.P12",
+    "store.pfx",
+    "store.PFX",
+    "app.keystore",
+    "nested/app.KEYSTORE",
+    "credentials/token",
+    "Credentials/token",
+    "secrets/token",
+    "private/token",
+)
+
+
+def gitignore_misses_secret_paths(root: Path) -> list[str]:
+    gitignore = (root / ".gitignore").read_text(encoding="utf-8")
+    misses: list[str] = []
+    with tempfile.TemporaryDirectory() as directory:
+        repository = Path(directory)
+        subprocess.run(["git", "init", "-q", str(repository)], check=True)
+        (repository / ".gitignore").write_text(gitignore, encoding="utf-8")
+        for relative in SECRET_BEARING_IGNORE_PATHS:
+            path = repository / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture\n", encoding="utf-8")
+            result = subprocess.run(
+                ["git", "-C", str(repository), "check-ignore", "-q", "--", relative],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if result.returncode != 0:
+                misses.append(relative)
+        readme = repository / "README.md"
+        readme.write_text("clean\n", encoding="utf-8")
+        allowed = subprocess.run(
+            ["git", "-C", str(repository), "check-ignore", "-q", "--", "README.md"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if allowed.returncode == 0:
+            misses.append("README.md")
+    return misses
 
 
 def documented_artifact_errors(root: Path) -> list[str]:
@@ -2547,6 +2606,38 @@ class PolicyTests(unittest.TestCase):
                 expected = assignment.findall(embedded)
                 self.assertEqual(len(expected), 1, script)
                 self.assertEqual(assignment.findall(standalone), expected, script)
+
+    def test_gitignore_covers_secret_bearing_paths(self) -> None:
+        # Policy fixtures copy the trusted suite tree; read the candidate ignore file.
+        candidate = Path(os.environ.get("CI_FLEET_VALIDATION_ROOT", ROOT))
+        self.assertEqual(gitignore_misses_secret_paths(candidate), [])
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "standalone"
+            shutil.copytree(ROOT, fixture, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"))
+            (fixture / ".gitignore").write_text(
+                ".env\n.env.*\n!.env.example\n*.key\n*.pem\n*.p12\n*.pfx\n*.keystore\n"
+                "credentials/\nsecrets/\nprivate/\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                gitignore_misses_secret_paths(fixture),
+                [
+                    ".ENV",
+                    ".env.example",
+                    "host.env",
+                    "HOST.ENV",
+                    "ci-fleet.env",
+                    "CI-FLEET.ENV",
+                    "nested/host.env",
+                    "nested/ci-fleet.env",
+                    "id.KEY",
+                    "cert.PEM",
+                    "store.P12",
+                    "store.PFX",
+                    "nested/app.KEYSTORE",
+                    "Credentials/token",
+                ],
+            )
 
     def test_secret_bearing_tree_paths_are_rejected(self) -> None:
         validation = Validation()

@@ -1,14 +1,16 @@
-.env
-.env.*
-!.env.example
-*.key
-*.pem
-*.p12
-*.pfx
-*.keystore
-credentials/
-secrets/
-private/
+# Secret-bearing names match the validator, including mixed letter case.
+.[Ee][Nn][Vv]
+.[Ee][Nn][Vv].*
+[Hh][Oo][Ss][Tt].[Ee][Nn][Vv]
+[Cc][Ii]-[Ff][Ll][Ee][Ee][Tt].[Ee][Nn][Vv]
+*.[Kk][Ee][Yy]
+*.[Pp][Ee][Mm]
+*.[Pp]12
+*.[Pp][Ff][Xx]
+*.[Kk][Ee][Yy][Ss][Tt][Oo][Rr][Ee]
+[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss]/
+[Ss][Ee][Cc][Rr][Ee][Tt][Ss]/
+[Pp][Rr][Ii][Vv][Aa][Tt][Ee]/
 *.local.json
 __pycache__/
 *.pyc
