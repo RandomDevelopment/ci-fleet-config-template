@@ -125,11 +125,51 @@ class UpdaterTests(unittest.TestCase):
                 f"- Annotated tag object ID: `{release['oid']}`\n"
                 f"- Template commit: `{release['commit']}`\n"
                 f"- Reviewed ci-fleet commit: `{release['core']}`\n"}
-        boundary = release["compatibility"]["deployment_policy_boundary"]
-        if boundary["version"] >= 2:
+        boundary = release["compatibility"].get("deployment_policy_boundary")
+        if boundary and boundary["version"] >= 2:
             deployer_core = boundary["standalone_deployer"]["reviewed_core"]["commit"]
             metadata["body"] += f"- Reviewed deployer ci-fleet commit: `{deployer_core}`\n"
         return metadata
+
+    def test_initial_release_without_boundary_requires_manual_migration(self):
+        # Published v1.0.0 predates the deployment policy boundary.
+        self.compatibility = {
+            "schema_version": 1,
+            "reviewed_core": {
+                "repository": "RandomDevelopment/ci-fleet",
+                "commit": "0aed0d7e85e10050028b7d11fb12b84b3619e638",
+                "embedded_template_path": "templates/config-repository",
+            },
+            "template_contract": {
+                "fleet_schema_version": 3, "schema": "fleet.schema.json", "validator": "scripts/validate.py",
+                "initializer": "scripts/init.py", "rollout_evidence": "engine-rollout-evidence.json",
+            },
+        }
+        self.write(self.template, "template-compatibility.json", self.compatibility)
+        original = self.release("v1.0.0")
+        with patch.object(updater, "SOURCE", str(self.template)):
+            with self.assertRaisesRegex(ValueError, "rewritten"):
+                updater.verify_release(self.metadata(original))
+            with patch.object(updater, "INITIAL_OID", original["oid"]):
+                verified = updater.verify_release(self.metadata(original), original["oid"])
+            proposed, reasons = updater.prepare_tree(self.head, verified, self.baseline)
+            self.assertTrue(any("Deployment policy" in reason for reason in reasons), reasons)
+            entries = updater.tree(proposed)
+            self.assertIn(updater.STATUS, entries)
+            del entries[updater.STATUS]
+            self.assertEqual(entries, updater.tree(self.head))
+            later = self.release("v1.3.0")
+            with self.assertRaisesRegex(ValueError, "boundary"):
+                updater.verify_release(self.metadata(later))
+
+    def test_publish_uses_conventional_commit_and_pr_subjects(self):
+        for reasons in ([], ["manual migration"]):
+            with self.subTest(reasons=reasons), patch.object(updater, "run") as gh, \
+                    patch.object(updater, "git", return_value="commit") as git:
+                updater.publish("fictional/config", "main", self.head, None, "tree", self.baseline, reasons, None)
+                title = gh.call_args.args[gh.call_args.args.index("--title") + 1]
+                self.assertRegex(title, r"^chore: [a-z].* v1\.2\.0$")
+                git.assert_any_call("commit-tree", "tree", "-p", self.head, "-m", title)
 
     def test_update_preserves_fleet_policy_evidence_and_extra_files_without_ancestry(self) -> None:
         self.write(self.template, "validator.txt", "updated\n")
@@ -140,8 +180,12 @@ class UpdaterTests(unittest.TestCase):
         self.write(self.template, "new-script.txt", "new\n")
         sentinel = self.directory / "imported-code-ran"
         self.write(self.template, "scripts/validate.sh", f"#!/bin/sh\ntouch '{sentinel}'\n")
+        script = "scripts/validate.sh"
+        (self.template / script).chmod(0o755)
         target = self.release("v1.3.0")
         proposed, reasons = updater.prepare_tree(self.head, self.baseline, target)
+        self.assertEqual(updater.tree(target["commit"])[script][0], "100755")
+        self.assertEqual(updater.tree(proposed)[script], updater.tree(target["commit"])[script])
         self.assertEqual(reasons, [])
         for path in updater.PRESERVED | {"delivery/policy.json", "adopter-only.txt"}:
             self.assertEqual(updater.read_file(proposed, path), updater.read_file(self.head, path), path)
@@ -373,11 +417,17 @@ class UpdaterTests(unittest.TestCase):
             updater.main()
             first = updater.git("ls-remote", "--heads", "origin", f"refs/heads/{updater.BRANCH}").split()[0]
             pr = {"number": 1, "isDraft": False, "isCrossRepository": False}
+            legacy = updater.git("commit-tree", first + "^{tree}", "-p", self.head, "-m", "Update template to v1.3.0")
+            updater.git("push", "origin", f"+{legacy}:refs/heads/{updater.BRANCH}")
+            updater.main()
+            refreshed = updater.git("ls-remote", "--heads", "origin", f"refs/heads/{updater.BRANCH}").split()[0]
+            self.assertNotEqual(refreshed, legacy)
+            self.assertEqual(updater.git("show", "-s", "--format=%s", refreshed), "chore: update template to v1.3.0")
             updater.main()
             second = updater.git("ls-remote", "--heads", "origin", f"refs/heads/{updater.BRANCH}").split()[0]
-            self.assertEqual(first, second)
+            self.assertEqual(refreshed, second)
             self.assertEqual(sum(call[1:3] == ("pr", "create") for call in calls), 1)
-            self.assertEqual(sum(call[1:3] == ("pr", "edit") for call in calls), 1)
+            self.assertEqual(sum(call[1:3] == ("pr", "edit") for call in calls), 2)
             original_oid = target["oid"]
             target["oid"] = "f" * 40
             releases[1] = self.metadata(target)
@@ -386,10 +436,10 @@ class UpdaterTests(unittest.TestCase):
             target["oid"] = original_oid
             releases[1] = self.metadata(target)
             # Once merged, a weekly run must not create another PR for the same release.
-            updater.git("push", "origin", f"{first}:refs/heads/main")
+            updater.git("push", "origin", f"{second}:refs/heads/main")
             pr = None
             updater.main()
-            self.assertEqual(sum(call[1:3] in (("pr", "create"), ("pr", "edit")) for call in calls), 2)
+            self.assertEqual(sum(call[1:3] in (("pr", "create"), ("pr", "edit")) for call in calls), 3)
 
     def test_manual_pr_is_draft_and_existing_pr_is_converted_to_draft(self) -> None:
         target = self.release("v1.3.0")

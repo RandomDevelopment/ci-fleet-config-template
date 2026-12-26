@@ -1315,6 +1315,11 @@ Entries are repository-relative file or directory paths, without trailing slashe
 
 A conflict, fleet schema migration, or change to the release's deployment policy boundary produces a draft PR containing only `.github/template-update-status.json`, with the verified identities and manual-handling reasons. It imports no partial update. Follow the manual update and migration procedures above, then validate and review the result before marking the PR ready. The next run rebuilds the reserved branch from the current default branch, so copy manual work to a separate branch or disable the updater while resolving it. Never use the reserved branch for other work. Ref updates use a lease to reject concurrent changes.
 
+The published `v1.0.0` manifest predates the deployment policy boundary.
+The updater accepts that omission only for the verified original tag. Moving
+from that release to a declared boundary requires manual migration. Keep the
+original entry in `TEMPLATE_RELEASE` after importing the newer release.
+
 The updater never runs fetched scripts, migrations, or validators with its write token. Maintainers run the complete local suite against its proposed commit. If the separate hosted-validation flag is enabled, `pull_request` convenience validation also runs with the validation workflow's read-only token and hosted runner. A disabled or missing convenience job does not fulfill the updater's unchanged required-check gate. The updater neither merges nor enables auto-merge. Engine-pin changes and their two-commit evidence rollout remain separate work.
 
 ### Setup for new adopters
@@ -1335,6 +1340,11 @@ addition to recording the last published release baseline. Do not mistake a
 3. For scheduled updater use, configure the review/check gate and bot token below, then enable Actions. Scheduled jobs run from the default branch. Run **Update template** manually once to verify setup. If no release newer than your recorded baseline exists, it reports no update. This separate opt-in can use hosted execution even when configuration validation is disabled. For maintenance without Actions, use the verified manual import procedure above.
 
 ### Setup for existing adopters
+
+Select a reviewed suite, policy and compatibility manifest that match your
+baseline. Neither published release includes the managed-image contract used
+by the current updater tests. Follow the migration procedure below before
+using those tests on a historical checkout.
 
 Copy the reviewed `scripts/update_template.py`, `scripts/test_template_updater.py`, and `.github/workflows/template-update.yml` into your repository. The complete local suite includes the updater safety tests; copying only `scripts/validate.sh` does not. Review and commit the reviewed suite files without replacing fleet configuration or application delivery workflows. Preserve any existing required validation path until a deliberate policy migration. Keep the existing `TEMPLATE_RELEASE` history; if it is missing, establish and verify your baseline through the manual procedure above. Then follow steps 2 and 3 for new adopters.
 
