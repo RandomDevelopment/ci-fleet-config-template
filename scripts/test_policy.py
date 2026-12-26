@@ -7,6 +7,7 @@ import copy
 import http.client
 import ipaddress
 import json
+import os
 import re
 import shlex
 import shutil
@@ -2584,6 +2585,79 @@ class PolicyTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("scripts/scan_committed_secrets.py:1", result.stderr)
         self.assertIn("scripts/validate.sh:1", result.stderr)
+
+    def test_scanner_batches_blob_reads_without_losing_paths(self) -> None:
+        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
+        with tempfile.TemporaryDirectory() as directory:
+            repository = Path(directory)
+            subprocess.run(["git", "init", "-q", str(repository)], check=True)
+            names = ["first", "second", "tab\tand\nnewline"]
+            for name in names:
+                (repository / name).write_bytes(b"binary\x00\n" + b"ghp_" + b"x" * 20)
+            subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
+            for name in names:
+                (repository / name).unlink()
+            trace = repository / "trace"
+            result = subprocess.run([sys.executable, str(scanner), "--repository", str(repository)],
+                                    capture_output=True, text=True, env={**os.environ, "GIT_TRACE": str(trace)})
+            self.assertEqual(result.returncode, 1, result.stderr)
+            for name in names:
+                self.assertIn(f"{name}:2", result.stderr)
+            commands = trace.read_text()
+            self.assertEqual(commands.count("git cat-file"), 1)
+            self.assertIn("git cat-file --batch", commands)
+            subprocess.run(["git", "-C", str(repository), "update-index", "--add", "--cacheinfo",
+                            "100644", "f" * 40, "missing"], check=True)
+            result = subprocess.run([sys.executable, str(scanner), "--repository", str(repository)],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("missing or invalid Git blob", result.stderr)
+
+    def test_scanner_rejects_unmerged_entries(self) -> None:
+        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
+        with tempfile.TemporaryDirectory() as directory:
+            git = ["git", "-C", directory]
+            subprocess.run([*git, "init", "-q"], check=True)
+            oid = subprocess.check_output([*git, "hash-object", "-w", "--stdin"], input=b"clean").strip()
+            subprocess.run([*git, "update-index", "--index-info"], check=True,
+                           input=b"100644 " + oid + b" 2\tconflict\n")
+            result = subprocess.run([sys.executable, str(scanner), "--repository", directory],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("cannot scan unmerged entry", result.stderr)
+
+    def test_scanner_uses_one_batch_for_the_entire_range(self) -> None:
+        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
+        with tempfile.TemporaryDirectory() as directory:
+            repository = Path(directory)
+            git = ["git", "-C", directory, "-c", "user.name=Policy Test", "-c", "user.email=policy@example.invalid"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "commit", "--allow-empty", "-qm", "base"], check=True)
+            base = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+            target = "ghp_" + "x" * 20
+            (repository / "link").symlink_to(target)
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-qm", "add link"], check=True)
+            first = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+            (repository / "copy.KEYSTORE").write_text(target, encoding="utf-8")
+            (repository / "other\tfile\n").write_text("second blob\n" + target, encoding="utf-8")
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-qm", "reuse blob"], check=True)
+            head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+            trace = repository / "trace"
+            result = subprocess.run(
+                [sys.executable, str(scanner), "--repository", directory, "--commit-range", f"{base}..{head}"],
+                capture_output=True, text=True, env={**os.environ, "GIT_TRACE": str(trace)},
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn(f"{first}:link:1", result.stderr)
+            self.assertIn(f"{head}:link:1", result.stderr)
+            self.assertIn(f"{head}:copy.KEYSTORE:1", result.stderr)
+            self.assertIn(f"{head}:copy.KEYSTORE: forbidden secret-bearing path", result.stderr)
+            self.assertIn(f"{head}:other\tfile\n:2", result.stderr)
+            commands = trace.read_text()
+            self.assertEqual(commands.count("git cat-file"), 1)
+            self.assertIn("git cat-file --batch", commands)
 
     def test_committed_secret_scanner_reads_symlink_blobs(self) -> None:
         scanner = ROOT / "scripts" / "scan_committed_secrets.py"
