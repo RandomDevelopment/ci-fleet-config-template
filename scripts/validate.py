@@ -262,10 +262,7 @@ def validate_docker_network_policy(
 
 def scan_forbidden_paths(repo_root: Path, validation: Validation) -> None:
     for path in repo_root.rglob("*"):
-        try:
-            relative = path.relative_to(repo_root)
-        except ValueError:
-            continue
+        relative = path.relative_to(repo_root)
         if ".git" in relative.parts:
             continue
         relative_text = relative.as_posix()
@@ -415,12 +412,11 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         "min_runners",
         "max_runners",
         "runner_resources",
-        "docker_network_policy",
     }
     for name, controller in controllers.items():
         path = f"$.controllers.{name}"
         validation.require(isinstance(name, str) and bool(SLUG.fullmatch(name)), path, "controller ID must be a unique lowercase slug")
-        if not validation.exact_keys(controller, path, controller_keys - {"docker_network_policy"}, {"status_reporting", "docker_network_policy", "docker_storage_retention"}):
+        if not validation.exact_keys(controller, path, controller_keys, {"status_reporting", "docker_network_policy", "docker_storage_retention"}):
             continue
         pool_name = controller.get("pool")
         location = controller.get("location")
@@ -585,13 +581,12 @@ def validate_rollout_evidence(
     def validate_engine_evidence(
         evidence: Any,
         path: str,
-        optional: set[str],
     ) -> dict[str, Any] | None:
         if not validation.exact_keys(
             evidence,
             path,
             {"engine_ref", "status_reporting_config", "required_status_reporting"},
-            optional | {"docker_default_bridge_cidr_config", "portable_managed_image_ids"},
+            {"docker_network_policy_config", "docker_default_bridge_cidr_config", "portable_managed_image_ids"},
         ):
             return None
         ref = evidence.get("engine_ref")
@@ -646,11 +641,7 @@ def validate_rollout_evidence(
         path = f"{source}.status_reporting_engine_capabilities.{controller}"
         controller_valid = bool(SLUG.fullmatch(controller))
         validation.require(controller_valid, path, "controller ID must be a lowercase slug")
-        parsed = validate_engine_evidence(
-            evidence,
-            path,
-            {"docker_network_policy_config", "docker_default_bridge_cidr_config"},
-        )
+        parsed = validate_engine_evidence(evidence, path)
         if controller_valid and parsed is not None:
             valid[controller] = parsed
     return valid
@@ -762,16 +753,11 @@ def validate_transition(
         if not isinstance(new, dict):
             continue
         if not isinstance(old, dict):
-            if "status_reporting" in new:
-                validation.errors.append(
-                    f"$.controllers.{name}.status_reporting: must be omitted from a new controller until its engine rollout is proven"
-                )
-            if "docker_network_policy" in new:
-                validation.errors.append(
-                    f"$.controllers.{name}.docker_network_policy: must be omitted from a new controller until its engine rollout is proven"
-                )
-            if "docker_storage_retention" in new:
-                validation.errors.append(f"$.controllers.{name}.docker_storage_retention: must be omitted from a new controller until its engine rollout is proven")
+            for field in ("status_reporting", "docker_network_policy", "docker_storage_retention"):
+                if field in new:
+                    validation.errors.append(
+                        f"$.controllers.{name}.{field}: must be omitted from a new controller until its engine rollout is proven"
+                    )
             continue
         if "docker_storage_retention" in new:
             validation.require(old.get("state") in ("active", "drained") and new.get("state") in ("active", "drained"),
