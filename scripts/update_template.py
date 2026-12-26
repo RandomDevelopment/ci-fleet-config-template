@@ -119,6 +119,11 @@ def verify_release(release: dict, expected: str | None = None) -> dict:
             raise ValueError(f"{tag} reviewed core identity differs from the compatibility record")
         if compatibility["schema_version"] != 1:
             raise ValueError(f"{tag} has an unsupported compatibility record version")
+        if "deployment_policy_boundary" not in compatibility:
+            if tag != "v1.0.0":
+                raise ValueError(f"{tag} is missing the deployment policy boundary")
+            # Only the verified original release predates deployment policy.
+            return {"tag": tag, **identities, "compatibility": compatibility}
         boundary = compatibility["deployment_policy_boundary"]
         if boundary["version"] >= 2:
             identities["deployer_core"] = identity("Reviewed deployer ci-fleet commit")
@@ -191,7 +196,7 @@ def prepare_tree(head: str, baseline: dict, target: dict) -> tuple[str, list[str
            for key in ("managed_images", "managed_image_identity")):
         reasons.append("Managed-image policy changed; follow the manager bootstrap migration in docs/UPDATING.md.")
     policy = target["compatibility"]["deployment_policy_boundary"]
-    if policy != baseline["compatibility"]["deployment_policy_boundary"]:
+    if policy != baseline["compatibility"].get("deployment_policy_boundary"):
         reasons.append("Deployment policy compatibility changed; review the new boundary manually.")
     with tempfile.TemporaryDirectory() as directory:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(directory) / "index")}
@@ -231,7 +236,8 @@ def prepare_tree(head: str, baseline: dict, target: dict) -> tuple[str, list[str
 
 def publish(repository: str, base: str, head: str, old: str | None, proposed: str,
             target: dict, reasons: list[str], pr: dict | None) -> None:
-    title = f"{'Manual template update' if reasons else 'Update template'} to {target['tag']}"
+    action = "prepare manual template update" if reasons else "update template"
+    title = f"chore: {action} to {target['tag']}"
     body = (f"Published template release: https://github.com/{UPSTREAM}/releases/tag/{target['tag']}\n\n"
             f"- Annotated tag object ID: `{target['oid']}`\n"
             f"- Template commit: `{target['commit']}`\n"
@@ -241,7 +247,7 @@ def publish(repository: str, base: str, head: str, old: str | None, proposed: st
             "Review the diff and normal validation before merging.\n")
     if reasons:
         body += "\nManual handling required. No template files were updated.\n\n" + "\n".join(f"- {r}" for r in reasons)
-    if old and git("rev-parse", f"{old}^{{tree}}") == proposed and git("rev-parse", f"{old}^") == head:
+    if old and git("show", "-s", "--format=%T%n%P%n%s", old) == f"{proposed}\n{head}\n{title}":
         commit = old
     else:
         commit = git("commit-tree", proposed, "-p", head, "-m", title)
