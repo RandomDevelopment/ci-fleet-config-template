@@ -176,6 +176,11 @@ acceptance.
 
 ## Approval and routing restrictions
 
+In `fleet.json`, the names `development`, `staging` and `production` must match
+their host group class. Production by name or class requires `automatic: false`
+and `requires_approval: true`. These settings grant no approval. The separate
+[worker observer](UPDATING.md#worker-diagnostics) grants no deployment rights.
+
 The host accepts `manual-exact-head` or `external-exact-head` protected evidence,
 or `github-environment` with separate exact-head capability evidence for that
 installation. A GitHub plan name, CI output or the presence of an Environment

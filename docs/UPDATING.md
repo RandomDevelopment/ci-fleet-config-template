@@ -36,6 +36,11 @@ template specification.
 For validation policy changes, use [hosted cutover and rollback](#local-validation-and-hosted-cutover).
 For recurring published updates, see [weekly update PRs](#weekly-template-update-prs).
 
+If you kept the v1.0.0 release record and imported individual fixes, run the
+[selective adoption check](LOCAL-VALIDATION.md#check-a-selective-v100-adoption)
+alongside your existing checks. Keep the release record and both rollout
+evidence files unchanged during the import.
+
 Before importing the development validator, check your inventory. The names
 `development`, `staging` and `production` must match their host group class.
 Production by name or class requires manual deployment and approval. Each

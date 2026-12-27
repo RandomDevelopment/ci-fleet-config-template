@@ -796,10 +796,14 @@ def validate_transition(
                 old.get("engine_ref") == new.get("engine_ref"), f"$.controllers.{name}.endpoint_ui",
                 "must be removed in an earlier commit before changing engine_ref",
             )
-        if "endpoint_ui" in new and "endpoint_ui" not in old:
+        if "endpoint_ui" in new:
+            old_ui = old.get("endpoint_ui")
+            already_enabled = isinstance(old_ui, dict) and old_ui.get("enabled") is True and old_ui == new["endpoint_ui"]
             validation.require(
-                old.get("engine_ref") == new.get("engine_ref") == previous_evidence.get("engine_ref")
-                and previous_evidence.get("endpoint_observation_ui") is True,
+                previous_compatible_engine_refs is not None
+                and previous_evidence.get("engine_ref") == old.get("engine_ref")
+                and previous_evidence.get("endpoint_observation_ui") is True
+                and (already_enabled or old.get("engine_ref") == new.get("engine_ref")),
                 f"$.controllers.{name}.endpoint_ui",
                 "requires prior rollout evidence for the already-active engine_ref",
             )

@@ -232,6 +232,18 @@ class PolicyTests(unittest.TestCase):
         enabled["controllers"][name]["endpoint_ui"] = {"enabled": True, "access_file": "/etc/ci-fleet/observer/access.json"}
         result = self.rollout_cli(current, enabled, pending, pending)
         self.assertEqual(result.returncode, 0, result.stderr)
+        incumbent = copy.deepcopy(previous)
+        incumbent["controllers"][name]["endpoint_ui"] = enabled["controllers"][name]["endpoint_ui"]
+        supported = {name: {**active[name], "endpoint_observation_ui": True}}
+        result = self.rollout_cli(incumbent, enabled, supported, pending, pending)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        incumbent["controllers"][name]["endpoint_ui"] = None
+        result = self.rollout_cli(incumbent, enabled, supported, pending, pending)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("endpoint_ui: requires prior rollout evidence", result.stderr)
+        validation = Validation()
+        validate_transition(current, enabled, pending, validation)
+        self.assertTrue(any("endpoint_ui: requires prior rollout evidence" in error for error in validation.errors))
         for prior in ({}, active, {name: {**pending[name], "endpoint_observation_ui": False}}):
             with self.subTest(prior=prior):
                 result = self.rollout_cli(current, enabled, prior, pending)
@@ -2251,15 +2263,22 @@ class PolicyTests(unittest.TestCase):
 
     def test_malformed_inventory_values_report_the_field(self):
         config = reference_config()
+        self.assertEqual(errors_for(config), [])
         pool = config["runner_pools"]["trusted-ci"]
-        pool["routing_labels"].append({})
-        pool["allowed_repositories"].append([])
         env = config["environments"]["production"]
-        env.update(host_group=[], required_secret_names=[{}])
-        first_project(config)["deployments"] = [{}]
-        for key in ("routing_labels[", "allowed_repositories[", "production.host_group:",
-                    "required_secret_names[", "deployments["):
-            self.assert_rejected(config, key)
+        for section, field in ((pool, "routing_labels"), (pool, "allowed_repositories"),
+                               (env, "required_secret_names"), (first_project(config), "deployments")):
+            original = section[field]
+            for bad in ([], {}, None, 1):
+                with self.subTest(field=field, value=bad):
+                    section[field] = [*original, bad]
+                    self.assert_rejected(config, f"{field}[{len(original)}]")
+            section[field] = [*original, original[0]]
+            self.assert_rejected(config, f"{field}: must contain unique")
+            section[field] = original
+        env["host_group"] = []
+        self.assert_rejected(config, "production.host_group:")
+        config = reference_config()
         config["runner_pools"]["trusted-ci"] = []
         self.assert_rejected(config, "trusted-ci: must be an object")
 

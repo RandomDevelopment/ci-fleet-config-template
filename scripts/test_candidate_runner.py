@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import os
 import shutil
 import subprocess
@@ -29,6 +30,7 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(candidate_value(), "candidate dependency")
 """
 UPSTREAM_INPUTS = (
+    "scripts/check_selective_adopter.py", "examples/selective-v1/template-compatibility.json",
     "README.md", "AGENTS.md", "docs/LOCAL-VALIDATION.md", "docs/UPDATING.md",
     "docs/RELEASE.md", "docs/DEPLOYMENT-POLICY.md",
     "docs/MANAGED-IMAGES.md", "docs/APT-CACHE.md", "SECURITY.md",
@@ -46,7 +48,7 @@ class SelectiveAdopterTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.repo = Path(temporary.name)
-        self.suite = TRUSTED_FIXTURE_ROOT
+        self.suite = RUNNER.parents[1]
         self.git("init", "-q", "--template=")
         self.git("config", "user.name", "Fixture")
         self.git("config", "user.email", "fixture@example.invalid")
@@ -69,7 +71,7 @@ class SelectiveAdopterTests(unittest.TestCase):
         self.git("commit", "-qm", "test: record selected inputs")
         return self.git("rev-parse", "HEAD")
 
-    def check(self, source, base, valid=False):
+    def check(self, source, base, valid=False, error=None):
         result = subprocess.run([sys.executable, "-I", str(self.suite / "scripts/check_selective_adopter.py"),
                                  "--repository", str(self.repo), "--source", source, "--base", base],
                                 capture_output=True, text=True, timeout=10, env={**os.environ, "GIT_DIR": "/missing"})
@@ -79,6 +81,8 @@ class SelectiveAdopterTests(unittest.TestCase):
             self.assertIn(base, result.stdout)
         else:
             self.assertNotIn("Traceback", result.stderr)
+            if error:
+                self.assertIn(error, result.stderr)
 
     def test_first_integration_and_unmodified_transition_ignore_candidate_code_and_dirty_inputs(self):
         self.check(self.base, "0" * 40, valid=True)
@@ -118,6 +122,32 @@ class SelectiveAdopterTests(unittest.TestCase):
         self.check(self.commit(), invalid)
         (self.repo / "unexpected.pem").write_text("fixture")
         self.check(self.commit(), self.base)
+
+    def test_observer_activation_needs_an_earlier_evidence_commit(self):
+        path = self.repo / "fleet.json"
+        fleet = json.loads(path.read_text())
+        name, controller = next(iter(fleet["controllers"].items()))
+        controller["endpoint_ui"] = {"enabled": False, "access_file": "/etc/ci-fleet/observer/access.json"}
+        path.write_text(json.dumps(fleet))
+        disabled = self.commit()
+        del controller["endpoint_ui"]
+        path.write_text(json.dumps(fleet))
+        evidence = {"engine_ref": controller["engine_ref"], "status_reporting_config": False,
+                    "required_status_reporting": False, "endpoint_observation_ui": True}
+        (self.repo / "engine-rollout-evidence.json").write_text(json.dumps({
+            "schema_version": 1, "status_reporting_engine_capabilities": {name: evidence},
+        }))
+        staged = self.commit()
+        self.check(staged, self.base, valid=True)
+        controller["endpoint_ui"] = {"enabled": True, "access_file": "/etc/ci-fleet/observer/access.json"}
+        path.write_text(json.dumps(fleet))
+        enabled = self.commit()
+        for prior in (self.base, disabled):
+            self.check(enabled, prior, error="endpoint_ui: requires prior rollout evidence")
+        self.check(enabled, staged, valid=True)
+        del controller["endpoint_ui"]
+        path.write_text(json.dumps(fleet))
+        self.check(self.commit(), enabled, valid=True)
 
 
 class CandidateRunnerTests(unittest.TestCase):
@@ -214,6 +244,23 @@ class HarnessProgramTests(unittest.TestCase):
                     self.assertFalse((Path(__file__).resolve().parents[1] / ".github/workflows/validate.yml").exists())
         ''', derived=True)
         self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_selective_checker_comes_from_upstream_candidate_only(self):
+        checker = "scripts/check_selective_adopter.py"
+        (self.trusted / checker).write_text("pinned")
+        (self.repository / checker).write_text("candidate")
+        for derived, expected in ((False, "candidate"), (True, "pinned")):
+            if derived:
+                (self.repository / checker).unlink()
+            result = self.run_module("test_candidate_runner", f'''
+                import unittest
+                from pathlib import Path
+                class CheckerTests(unittest.TestCase):
+                    def test_checker(self):
+                        path = Path(__file__).with_name("check_selective_adopter.py")
+                        self.assertEqual(path.read_text(), "{expected}")
+            ''', derived=derived)
+            self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_candidate_functional_failures_cannot_replace_trusted_tests(self) -> None:
         (self.repository / "scripts/update_template.py").write_text('def candidate_value():\n    return "candidate regression"\n')
