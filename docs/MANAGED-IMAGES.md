@@ -7,6 +7,23 @@ the actual template revision, import and accept it in the adopter, then perform
 the authorized rollout. Published template
 `v1.1.0` does not provide this contract. This guide changes no host.
 
+## Check the selected engine before a build
+
+The [vendored validator](UPDATING.md#validation-is-pinned-to-immutable-releases)
+checks revision syntax. For offline verification, independently pin a reviewed
+ci-fleet revision that includes `/trusted/ci-fleet/scripts/engine_contract.py`. Follow that
+revision's `/trusted/ci-fleet/docs/DESIRED-STATE.md` with a protected, complete engine clone,
+private policy and the candidate `fleet.json`. Keep the verifier and policy
+outside candidate control.
+
+Policy version 1 lists `approved_refs` and maps exact commits to `contracts`.
+Every approval must belong to the clone's `origin/main` history. Only approved
+commits with reviewed tree, manifest blob and SHA-256 pins can be selected.
+The verifier requires a regular `100644` manifest with integer schema version 1
+and boolean capabilities. Keep the existing reviewed checks for older engines
+without a manifest. A failed check never permits a fallback to an older format.
+Review rollout steps, image IDs and active runtime evidence separately.
+
 ## Image identity
 
 For each engine commit and architecture, `managed_images` records distinct,
