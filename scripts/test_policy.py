@@ -2322,6 +2322,14 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("scripts/scan_committed_secrets.py:1", result.stderr)
         self.assertIn("scripts/validate.sh:1", result.stderr)
 
+    def traced_git(self, repository: Path) -> dict:
+        # The scanner discards inherited Git settings. Trace inside the Git process.
+        wrapper = repository / "git"
+        wrapper.write_text('#!/bin/sh\nexport GIT_TRACE="$0.trace"\nexec "$REAL_GIT" "$@"\n')
+        wrapper.chmod(0o755)
+        return {**os.environ, "PATH": str(repository) + os.pathsep + os.environ["PATH"],
+                "REAL_GIT": shutil.which("git"), "GIT_INDEX_FILE": str(repository / "ignored-index")}
+
     def test_scanner_batches_blob_reads_without_losing_paths(self) -> None:
         scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
@@ -2333,9 +2341,9 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
             for name in names:
                 (repository / name).unlink()
-            trace = repository / "trace"
+            trace = repository / "git.trace"
             result = subprocess.run([sys.executable, str(scanner), "--repository", str(repository)],
-                                    capture_output=True, text=True, env={**os.environ, "GIT_TRACE": str(trace)})
+                                    capture_output=True, text=True, env=self.traced_git(repository))
             self.assertEqual(result.returncode, 1, result.stderr)
             for name in names:
                 self.assertIn(f"{name}:2", result.stderr)
@@ -2380,10 +2388,10 @@ class PolicyTests(unittest.TestCase):
             subprocess.run([*git, "add", "."], check=True)
             subprocess.run([*git, "commit", "-qm", "reuse blob"], check=True)
             head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
-            trace = repository / "trace"
+            trace = repository / "git.trace"
             result = subprocess.run(
                 [sys.executable, str(scanner), "--repository", directory, "--commit-range", f"{base}..{head}"],
-                capture_output=True, text=True, env={**os.environ, "GIT_TRACE": str(trace)},
+                capture_output=True, text=True, env=self.traced_git(repository),
             )
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn(f"{first}:link:1", result.stderr)
@@ -2430,7 +2438,7 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(repository), "add", "-u"], check=True)
             subprocess.run(["git", "-C", str(repository), "commit", "-qm", "remove leak"], check=True)
             head = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
-            for revision in (f"{base}..{head}", head, f"{head}..{leaked}"):
+            for revision in (f"{base}..{head}", head, f"{head}..{leaked}", f"{leaked}..{leaked}"):
                 with self.subTest(revision=revision):
                     result = scan_repository(repository, "--commit-range", revision)
                     self.assertNotEqual(result.returncode, 0)
@@ -2501,8 +2509,9 @@ class PolicyTests(unittest.TestCase):
             "clone(policy_repository, args.policy, policy",
             'policy / "scripts/scan_committed_secrets.py"',
             'heads = list(dict.fromkeys((args.source, report["reviewed_head"])))',
-            '"rev-list", "--reverse", args.base + ".." + head',
+            '"rev-list", "--reverse", revision',
             "commits.append(head)",
+            '"--repository", str(source), "--commit-range", revision',
             '"--repository", str(source), "--commit", commit',
         ):
             self.assertIn(required, entrypoint)

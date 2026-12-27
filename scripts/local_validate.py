@@ -196,6 +196,27 @@ def check_log(raw: bytes) -> None:
         raise RuntimeError("unexpected skipped check; see check log")
 
 
+def history_commands(source: Path, policy: Path, suite: Path, ranges: list[str], commits: list[str]) -> list[list[str]]:
+    scanner = policy / "scripts/scan_committed_secrets.py"
+    # Only the reviewed suite's exact scanner is known to cover ranges and empty heads.
+    if scanner.read_bytes() == (suite / "scripts/scan_committed_secrets.py").read_bytes():
+        return [["python3", "-I", str(scanner), "--repository", str(source), "--commit-range", revision]
+                for revision in ranges]
+    return [["python3", "-I", str(scanner), "--repository", str(source), "--commit", commit]
+            for commit in commits]
+
+
+def syntax_commands(source: Path) -> list[list[str]]:
+    tracked = subprocess.check_output(["git", "-C", str(source), "ls-files", "-z", "--", "scripts"],
+                                      env=git_environment()).split(b"\0")
+    shell = [os.fsdecode(path) for path in tracked if path.endswith(b".sh")]
+    python = [os.fsdecode(path) for path in tracked if path.endswith(b".py")]
+    if not shell or not python:
+        raise ValueError("syntax checks require both shell and Python files under scripts/")
+    return [["bash", "-ec", 'for script do bash -n "$script"; done', "syntax", *shell],
+            ["shellcheck", *shell], ["python3", "-I", "-m", "py_compile", *python]]
+
+
 def execute(args: argparse.Namespace) -> int:
     require_worker()
     require_execution_host()
@@ -269,19 +290,20 @@ def execute(args: argparse.Namespace) -> int:
                 if not path.is_file():
                     raise ValueError("pinned engine is missing required validator files")
             heads = list(dict.fromkeys((args.source, report["reviewed_head"])))
+            ranges = []
             commits = []
             for head in heads:
-                commits.extend(git(source, "rev-list", "--reverse", args.base + ".." + head if not report["prior_state_absent"] else head).splitlines())
+                revision = head if report["prior_state_absent"] else args.base + ".." + head
+                ranges.append(revision)
+                commits.extend(git(source, "rev-list", "--reverse", revision).splitlines())
                 commits.append(head)
             report["scanned_commits"] = list(dict.fromkeys(commits))
             py = ["python3"]
             plans = {
                 "commits": [[*py, "-I", str(policy / "scripts/validate_commits.py"), "--base", "" if report["prior_state_absent"] else args.base,
                              "--head", head] for head in (report["scanned_commits"] if report["prior_state_absent"] else heads)],
-                "history-secrets": [[*py, "-I", str(policy / "scripts/scan_committed_secrets.py"), "--repository", str(source), "--commit", commit] for commit in report["scanned_commits"]],
-                "syntax": [["bash", "-n", *[str(p) for p in sorted((source / "scripts").glob("*.sh"))]],
-                           ["shellcheck", *[str(p) for p in sorted((source / "scripts").glob("*.sh"))]],
-                           [*py, "-I", "-m", "py_compile", *[str(p) for p in sorted((source / "scripts").glob("*.py"))]]],
+                "history-secrets": history_commands(source, policy, suite, ranges, report["scanned_commits"]),
+                "syntax": syntax_commands(source),
                 "engine-policy": [["bash", str(suite / "scripts/validate-local-configuration.sh")]],
                 "configuration": [["bash", str(suite / "scripts/validate-local-configuration.sh")]],
                 "core-compatibility": [[*py, str(suite / "scripts/test_core_compatibility.py"), "--standalone-root", str(source), *([] if upstream else ["--derived"])]],

@@ -8,6 +8,16 @@ temporary_directory=$(mktemp -d)
 trap 'rm -rf "$temporary_directory"' EXIT
 
 if [[ ${CI_FLEET_INITIALIZER_ONLY:-false} != true ]]; then
+for variable in "${!GIT_@}"; do unset "$variable"; done
+export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null GIT_OPTIONAL_LOCKS=0
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=advice.graftFileDeprecated GIT_CONFIG_VALUE_0=false
+if [[ "$BASE_SHA" == "$NO_PRIOR_STATE" ]]; then
+  printf '{"controllers":{}}\n' >"$temporary_directory/previous-fleet.json"
+elif ! git show "$BASE_SHA:fleet.json" >"$temporary_directory/previous-fleet.json"; then
+  echo 'nonzero base is missing its committed fleet.json' >&2
+  exit 1
+fi
 git ls-tree -rz --name-only HEAD >"$temporary_directory/tree-paths"
 args=(--config "$PWD/fleet.json" --tree-paths "$temporary_directory/tree-paths")
 if [[ ${CI_FLEET_TEMPLATE_FIXTURES:?fixture identity is required} != true ]]; then args+=(--strict); fi
@@ -21,15 +31,8 @@ fi
 if [[ -f next-engine-rollout-evidence.json ]]; then
   args+=(--next-engine-rollout-evidence "$PWD/next-engine-rollout-evidence.json")
 fi
-if [[ ${CI_FLEET_STATIC_ENGINE_POLICY:-false} != true ]] || {
-  [[ ${CI_FLEET_TEMPLATE_FIXTURES} != true && "$BASE_SHA" != "$NO_PRIOR_STATE" ]] &&
-    git cat-file -e "$BASE_SHA:fleet.json" 2>/dev/null
-}; then
-if [[ "$BASE_SHA" != "$NO_PRIOR_STATE" ]] && git cat-file -e "$BASE_SHA:fleet.json" 2>/dev/null; then
-  git show "$BASE_SHA:fleet.json" >"$temporary_directory/previous-fleet.json"
-else
-  printf '{"controllers":{}}\n' >"$temporary_directory/previous-fleet.json"
-fi
+if [[ ${CI_FLEET_STATIC_ENGINE_POLICY:-false} != true ||
+      ( ${CI_FLEET_TEMPLATE_FIXTURES} != true && "$BASE_SHA" != "$NO_PRIOR_STATE" ) ]]; then
 args+=(--previous-config "$temporary_directory/previous-fleet.json")
 if [[ "$BASE_SHA" != "$NO_PRIOR_STATE" ]] && git cat-file -e "$BASE_SHA:engine-rollout-evidence.json" 2>/dev/null; then
   git show "$BASE_SHA:engine-rollout-evidence.json" >"$temporary_directory/previous-rollout-evidence.json"

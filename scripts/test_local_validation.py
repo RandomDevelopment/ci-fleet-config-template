@@ -84,13 +84,14 @@ class LocalValidationTests(unittest.TestCase):
         self.git("init", "-q")
         self.git("config", "user.name", "Fixture")
         self.git("config", "user.email", "fixture@example.invalid")
-        for relative in ("scripts/local_validate.py", "scripts/run_candidate_tests.py",
+        for relative in ("scripts/local_validate.py", "scripts/run_candidate_tests.py", "scripts/init.sh",
                          "scripts/validate_commits.py", "scripts/scan_committed_secrets.py",
                          "templates/config-repository/scripts/validate.py", "templates/config-repository/fleet.schema.json"):
             path = self.repository / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(Path(local.__file__).with_name(path.name).read_bytes()
-                             if path.name in {"local_validate.py", "run_candidate_tests.py"} else b"fixture\n")
+                             if path.name in {"local_validate.py", "run_candidate_tests.py", "init.sh",
+                                              "scan_committed_secrets.py"} else b"fixture\n")
         self.git("add", ".")
         self.git("commit", "-qm", "test: initial fixture")
         self.base = self.git("rev-parse", "HEAD")
@@ -937,17 +938,64 @@ print("public leader", flush=True)
         intermediate, self.args.reviewed_head = self.reviewed_history(
             "removed intermediate secret\n", "test: removed intermediate state", "test: identical final tree")
         self.args.source = reviewed
-        code, result, _ = self.execute()
+        code, result, commands = self.execute()
         self.assertEqual(code, 0, result)
         self.assertIn(intermediate, result["scanned_commits"])
         self.assertIn(reviewed, result["scanned_commits"])
+        self.assertEqual([c[-1] for c, _, _ in commands if "--commit-range" in c],
+                         [self.base + ".." + head for head in (reviewed, self.args.reviewed_head)])
+
+    def test_syntax_checks_each_nested_script_and_fails_on_missing_inputs(self) -> None:
+        nested = self.repository / "scripts/extra tools"
+        nested.mkdir()
+        (nested / "a.sh").write_text("#!/bin/bash\ntrue\n")
+        (nested / "z.sh").write_text("if then\n")
+        (nested / "broken.py").write_text("if then\n")
+        (self.repository / "py_compile.py").write_text("raise SystemExit(0)\n")
+        self.git("add", ".")
+        commands = local.syntax_commands(self.repository)
+        for tool, filename in (("bash", "z.sh"), ("python3", "broken.py")):
+            with self.subTest(tool=tool):
+                command = next(c for c in commands if c[0] == tool and any(filename in arg for arg in c))
+                result = subprocess.run(command, cwd=self.repository, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(filename, result.stderr)
+        shellcheck = next(c for c in commands if c[0] == "shellcheck")
+        self.assertIn("scripts/extra tools/z.sh", shellcheck)
+        self.git("rm", "-qf", "--", "scripts/*.sh")
+        with self.assertRaisesRegex(ValueError, "shell and Python"):
+            local.syntax_commands(self.repository)
+        with patch.object(subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "git")), \
+                self.assertRaises(subprocess.CalledProcessError):
+            local.syntax_commands(self.repository)
+
+    def test_range_scan_uses_only_the_independent_scanner_and_rejects_removed_files(self) -> None:
+        suite = Path(__file__).resolve().parents[1]
+        policy = self.root / "policy"
+        scanner = policy / "scripts/scan_committed_secrets.py"
+        scanner.parent.mkdir(parents=True)
+        scanner.write_bytes((suite / "scripts/scan_committed_secrets.py").read_bytes())
+        intermediate, reviewed = self.reviewed_history(
+            "ghp_" + "x" * 20, "test: intermediate finding", "test: clean final tree")
+        (self.repository / "scripts/scan_committed_secrets.py").write_text("raise SystemExit(0)\n")
+        ranges = [self.base + ".." + head for head in (self.source, reviewed)]
+        commits = [self.source, intermediate, reviewed]
+        commands = local.history_commands(self.repository, policy, suite, ranges, commits)
+        self.assertEqual([c[-2:] for c in commands], [["--commit-range", revision] for revision in ranges])
+        self.assertTrue(all(c[2] == str(scanner) for c in commands))
+        clean, removed = (subprocess.run(c, capture_output=True, text=True) for c in commands)
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        self.assertEqual(removed.returncode, 1, removed.stderr)
+        self.assertIn(intermediate + ":marker:1", removed.stderr)
+        scanner.write_text("import sys\nassert sys.argv[-2] == '--commit'\n"
+                           f"sys.exit(sys.argv[-1] == {intermediate!r})\n")
+        commands = local.history_commands(self.repository, policy, suite, ranges, commits)
+        self.assertEqual([c[-2:] for c in commands], [["--commit", commit] for commit in commits])
+        for command in commands:
+            self.assertEqual(command[2], str(scanner))
+            self.assertEqual(subprocess.run(command).returncode, int(command[-1] == intermediate))
 
     def test_zero_base_scans_removed_secret_and_all_commit_policy(self) -> None:
-        scanner = self.repository / "scripts/scan_committed_secrets.py"
-        scanner.write_bytes(Path(__file__).with_name("scan_committed_secrets.py").read_bytes())
-        self.git("add", ".")
-        self.git("commit", "-qm", "test: install independent scanner")
-        self.args.policy = self.git("rev-parse", "HEAD")
         (self.repository / ".env").write_text("EXAMPLE=fictional\n")
         self.git("add", ".")
         self.git("commit", "-qm", "test: add later removed secret file")
@@ -981,6 +1029,26 @@ print("public leader", flush=True)
                 self.assertEqual(command[command.index("--base") + 1], "")
         self.assertEqual(result["results"][0]["status"], "passed")
         self.assertEqual(result["results"][1]["status"], "failed")
+        self.assertEqual([c[-1] for c, _, _ in commands if "--commit-range" in c], [self.args.source])
+
+    def test_nonzero_base_requires_its_own_fleet_in_both_policy_stages(self) -> None:
+        trusted = Path(__file__).resolve().parents[1]
+        shutil.copyfile(trusted / "fleet.json", self.repository / "fleet.json")
+        shutil.copytree(trusted / "examples/multi-host", self.repository / "examples/multi-host")
+        self.git("add", ".")
+        self.git("commit", "-qm", "test: introduce configuration")
+        self.git("replace", self.base, "HEAD")
+        for static in ("true", "false"):
+            with self.subTest(static=static):
+                result = subprocess.run(
+                    ["bash", str(trusted / "scripts/validate-local-configuration.sh")],
+                    env={"PATH": os.defpath, "CI_FLEET_VALIDATION_ROOT": str(self.repository),
+                         "CI_FLEET_VALIDATOR_ROOT": str(trusted), "CI_FLEET_VALIDATION_BASE": self.base,
+                         "CI_FLEET_TEMPLATE_FIXTURES": "true", "CI_FLEET_CONFIG_ONLY": "true",
+                         "CI_FLEET_STATIC_ENGINE_POLICY": static},
+                    capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("nonzero base is missing its committed fleet.json", result.stderr)
 
     def test_zero_base_does_not_admit_root_controller_network_policy(self) -> None:
         trusted = Path(__file__).resolve().parents[1]
