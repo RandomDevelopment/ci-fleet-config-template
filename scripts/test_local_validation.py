@@ -35,6 +35,10 @@ GIT_PROTECTION = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": "/dev/null",
                   "GIT_CONFIG_VALUE_0": "false"}
 
 
+def real_run(command, cwd, env, log, timeout, run=local.run):
+    return run(command, cwd, {**env, "CI_FLEET_STAGE_USER": "root"}, log, timeout)
+
+
 def unprotected_fixture_environment():
     # Raw attack controls must not inherit the enclosing validator's protection.
     return {"PATH": os.defpath, "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1",
@@ -268,9 +272,6 @@ while not Path({str(ready)!r}).exists():
     time.sleep(.01)
 print("public leader", flush=True)
 '''
-        original_run = local.run
-        real_run = lambda command, cwd, env, log, timeout: original_run(
-            command, cwd, {**env, "CI_FLEET_STAGE_USER": "root"}, log, timeout)
 
         def action(command, env, log):
             if local.PAIRED_CHECKS_PROGRAM in command and "policy-public.log" in command[-1]:
@@ -290,9 +291,6 @@ print("public leader", flush=True)
         self.assertEqual(policy["sha256"], hashlib.sha256(raw).hexdigest())
 
     def test_paired_failure_timeout_and_cancellation_preserve_child_logs(self) -> None:
-        original_run = local.run
-        real_run = lambda command, cwd, env, log, timeout: original_run(
-            command, cwd, {**env, "CI_FLEET_STAGE_USER": "root"}, log, timeout)
         for failure in ("launch", "timeout", "cancel"):
             self.args.output = self.root / ("paired-failure-" + failure)
             with self.subTest(failure=failure):
@@ -960,9 +958,6 @@ print("public leader", flush=True)
         self.args.main = self.args.source
         self.args.base = local.NO_PRIOR_STATE
         expected = self.git("rev-list", "--reverse", self.args.source).splitlines()
-        original_run = local.run
-        real_run = lambda command, cwd, env, log, timeout: original_run(
-            command, cwd, {**env, "CI_FLEET_STAGE_USER": "root"}, log, timeout)
 
         def scan(command, env, log):
             if "scan_committed_secrets.py" in " ".join(command):

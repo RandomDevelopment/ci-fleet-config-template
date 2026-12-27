@@ -21,6 +21,13 @@ PROBES = (
 )
 MODULES = ("test_policy", "test_template_updater", "test_release_update", "test_workflow_events",
            "test_local_validation", "test_executor_binding", "test_candidate_runner")
+CANDIDATE_IMPORT = """
+import unittest
+from update_template import candidate_value
+class CandidateTests(unittest.TestCase):
+    def test_candidate_import(self):
+        self.assertEqual(candidate_value(), "candidate dependency")
+"""
 UPSTREAM_INPUTS = (
     "README.md", "AGENTS.md", "docs/LOCAL-VALIDATION.md", "docs/UPDATING.md",
     "docs/RELEASE.md", "docs/DEPLOYMENT-POLICY.md",
@@ -76,13 +83,7 @@ class CandidateRunnerTests(unittest.TestCase):
     def test_trusted_suites_import_candidate_implementation(self) -> None:
         for module in MODULES:
             with self.subTest(module=module):
-                result = self.run_module(module, '''
-                    import unittest
-                    from update_template import candidate_value
-                    class CandidateTests(unittest.TestCase):
-                        def test_candidate_import(self):
-                            self.assertEqual(candidate_value(), "candidate dependency")
-                ''')
+                result = self.run_module(module, CANDIDATE_IMPORT)
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertIn("Ran 1 test", result.stdout)
 
@@ -140,13 +141,7 @@ class HarnessProgramTests(unittest.TestCase):
         for module in MODULES:
             with self.subTest(module=module):
                 (self.repository / "scripts" / (module + ".py")).write_text("raise SystemExit(0)\n")
-                result = self.run_module(module, '''
-                    import unittest
-                    from update_template import candidate_value
-                    class CandidateTests(unittest.TestCase):
-                        def test_candidate_behavior(self):
-                            self.assertEqual(candidate_value(), "candidate dependency")
-                ''')
+                result = self.run_module(module, CANDIDATE_IMPORT)
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn("candidate regression", result.stdout)
 

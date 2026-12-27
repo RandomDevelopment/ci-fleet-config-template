@@ -7,20 +7,15 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import subprocess
 import tempfile
 from pathlib import Path
 
-from validate import Validation, validate_docker_network_policy
+from validate import COMMIT_SHA, ORG_SLUG, SLUG, Validation, validate_docker_network_policy
 
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_SHA256 = "f2aa8dd318e745784e084199cb1c04835b850da88877aa0f86a07de0e2a2f1bc"
-ORG_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,38}$")
-SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
-
 
 
 def positive_integer(value: str) -> int:
