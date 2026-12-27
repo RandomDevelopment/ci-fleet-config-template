@@ -53,8 +53,10 @@ class SelectiveAdopterTests(unittest.TestCase):
         self.git("config", "user.name", "Fixture")
         self.git("config", "user.email", "fixture@example.invalid")
         (self.repo / "TEMPLATE_RELEASE").write_text("v1.0.0 0e54aaa09d0565ce103035f213953639fc068a73\n")
-        shutil.copyfile(self.suite / "examples/selective-v1/template-compatibility.json",
-                        self.repo / "template-compatibility.json")
+        baseline = "examples/selective-v1/template-compatibility.json"
+        reviewed = (TRUSTED_FIXTURE_ROOT / baseline).read_bytes()
+        self.assertEqual((self.suite / baseline).read_bytes(), reviewed)
+        (self.repo / "template-compatibility.json").write_bytes(reviewed)
         (self.repo / "engine-rollout-evidence.json").write_text(
             '{"schema_version":1,"status_reporting_engine_capabilities":{}}')
         subprocess.run([sys.executable, str(self.suite / "scripts/init.py"), "--organization", "test-company",
