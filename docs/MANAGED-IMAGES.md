@@ -7,22 +7,39 @@ the actual template revision, import and accept it in the adopter, then perform
 the authorized rollout. Published template
 `v1.1.0` does not provide this contract. This guide changes no host.
 
-## Check the selected engine before a build
+## Optional offline check before a build
 
 The [vendored validator](UPDATING.md#validation-is-pinned-to-immutable-releases)
-checks revision syntax. For offline verification, independently pin a reviewed
-ci-fleet revision that includes `/trusted/ci-fleet/scripts/engine_contract.py`. Follow that
-revision's `/trusted/ci-fleet/docs/DESIRED-STATE.md` with a protected, complete engine clone,
-private policy and the candidate `fleet.json`. Keep the verifier and policy
-outside candidate control.
+checks revision syntax. Pin a reviewed, merged ci-fleet verifier independently
+of the engines in `fleet.json`. The example uses `/trusted/ci-fleet` for the
+verifier checkout. Follow `/trusted/ci-fleet/docs/DESIRED-STATE.md` to
+prepare a private policy. Set `reviewed_policy` to its path and `engine_clone`
+to the root of a complete clone of `RandomDevelopment/ci-fleet`. Protect the
+verifier, policy and clone from candidate writes. Refresh and verify the
+clone's `origin/main` before running this command from the configuration root.
 
-Policy version 1 lists `approved_refs` and maps exact commits to `contracts`.
-Every approval must belong to the clone's `origin/main` history. Only approved
-commits with reviewed tree, manifest blob and SHA-256 pins can be selected.
-The verifier requires a regular `100644` manifest with integer schema version 1
-and boolean capabilities. Keep the existing reviewed checks for older engines
-without a manifest. A failed check never permits a fallback to an older format.
-Review rollout steps, image IDs and active runtime evidence separately.
+```bash
+python3 -I -B /trusted/ci-fleet/scripts/engine_contract.py \
+  --repository "$engine_clone" --trusted-policy "$reviewed_policy" \
+  --fleet fleet.json
+```
+
+In policy version 1, every commit in `approved_refs` must belong to the
+clone's `origin/main` history. Each controller must select an approved commit
+with reviewed tree, manifest blob and SHA-256 pins in `contracts`.
+The verifier requires a regular `100644` file named `engine-capabilities.json`
+with integer schema version 1 and boolean capabilities. Keep the existing
+reviewed checks for older engines without a manifest. A failed check never
+permits a fallback to an older format. Verification reads Git objects without
+building images or activating a runtime.
+
+Image discovery is a separate opt-in step. On an authorized disposable
+native builder, follow `/trusted/ci-fleet/docs/MANAGED-IMAGES.md` in the
+reviewed checkout to run `discover_managed_images.py`.
+It compares two clean builds per architecture. Review the proposed
+`images` only after a successful exit and a `passed` status in `report.json`.
+Keep the output private. It supplies no rollout approval or evidence of
+active runtime capabilities.
 
 ## Image identity
 

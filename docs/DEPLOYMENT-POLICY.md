@@ -29,21 +29,20 @@ checkpoint recoverability, application compatibility, or live deployment.
 ## Optional delivery inventory for private repositories
 
 Skip this check unless you keep a separate `delivery-policy.json`. The
-initializer creates no companion. Use an independently reviewed ci-fleet checkout
-that includes the checker and its embedded validator. The examples assume
-that checkout is at `/trusted/ci-fleet`. This guide changes no engine pin
-or required check.
+initializer creates no companion. Pin a reviewed, merged ci-fleet revision
+that includes the checker and its embedded validator. Keep that checkout
+outside the candidate workspace. The examples use `/trusted/ci-fleet`.
 
 The optional checker pairs fleet schema 3 with companion schema 2. The
 companion keeps its own deployment boundary at **version 1**. The template's
 boundary v2 above covers a separate staging host. Neither file authorizes
 deployment or supplies approval evidence.
 
-For a complete fictional pair, use
-`/trusted/ci-fleet/examples/delivery-policy.json` and
+Pair `/trusted/ci-fleet/examples/delivery-policy.json` with
 `/trusted/ci-fleet/templates/config-repository/fleet.json`.
-The fictional production role for `example-org/example-app` stays disabled
-even when the inventory requires approval.
+This template's example selects a different engine commit.
+The fictional companion's `roles.example-prod` entry stays disabled
+even though production requires approval.
 
 ```json
 {
@@ -62,14 +61,15 @@ even when the inventory requires approval.
 }
 ```
 
-1. Review and pin the checker independently of the incoming configuration.
-   Keep the entire trusted engine checkout outside the candidate workspace.
-2. Adapt the example in your private configuration. Map each fleet repository
-   to one project, a builder, a production role and an optional development
-   role. Use separate runner groups and labels for each kind and ordinary
-   CI. Match the app image, secret names and approval rules to the fleet.
-   Keep workflow identities, actual plan restrictions and any writer policy
-   under independent private review. The CLI rejects deploy-ref writers.
+1. Map each fleet repository to one project, a builder and a disabled
+   production role. The only supported deployment targets are `production`
+   and optional `development`. Set `development_role` to `null` for
+   production alone. Keep any development role disabled too.
+2. Separate runner groups and labels by role kind and from ordinary CI.
+   Match the app image, secret names and approval rules to the fleet.
+   Production requires `automatic: false` and `requires_approval: true`.
+   Keep workflow identities, plan restrictions and writer rules under
+   independent private review. The CLI rejects deploy-ref writers.
 3. From the configuration root, run this offline check before any candidate
    code. Replace `/trusted/ci-fleet` with the reviewed checkout.
 
@@ -78,10 +78,12 @@ python3 -I /trusted/ci-fleet/scripts/validate_delivery_policy.py \
   --fleet fleet.json --policy delivery-policy.json
 ```
 
-Keep your strict fleet, rollout and private approval checks. The command
-checks declared engine revisions against the companion list. Verify every
-listed revision against the public engine's main branch history separately.
-It does not inspect live permissions, build images or submit deployments.
+The checker runs the embedded validator in example mode. It compares each
+controller's `engine_ref` with the companion's `controller_engines.approved_refs`.
+Independently verify every listed revision against the public engine's
+`main` history. The check never inspects live permissions, builds images
+or submits deployments. Keep your strict fleet, rollout and private approval
+checks.
 
 ## Logical inventory and protected host policy
 
