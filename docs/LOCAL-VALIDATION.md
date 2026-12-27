@@ -151,7 +151,8 @@ adapter uses an empty prior controller set and supplies no previous active or
 next-engine evidence; current-state and current-evidence checks still run.
 Do not use this sentinel to omit an existing integrated state or its evidence.
 Every nonzero base must contain a committed `fleet.json` and pass the usual
-ancestry and transition checks. Both policy stages reject a missing file.
+ancestry and transition checks. Both policy stages reject a missing file or
+a directory named `fleet.json`.
 
 When validating an applied merge or squash commit, add
 `--reviewed-head ORIGINAL_PR_HEAD_SHA`. Set `--source` to the applied commit
@@ -169,6 +170,11 @@ When its bytes match the reviewed suite's scanner, the suite scans one range
 per distinct head. For other pins it scans each distinct commit with
 `--commit` for compatibility with older engines. The report lists each commit
 once, including the selected head even for an empty range.
+
+The fallback covers older engine scanners. Independently review a suite pin
+whose tests trace Git inside the scanner's Git subprocess and include both
+shell and Python scripts in launcher fixtures. Older suites that rely on
+inherited `GIT_TRACE` or Python-only fixtures fail against this launcher.
 
 You can extract `scripts/scan_committed_secrets.py` as a single file and run
 it with `--repository PATH --commit-range BASE..HEAD`. Supply full commit SHAs.

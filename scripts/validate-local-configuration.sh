@@ -14,7 +14,7 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=advice.graftFileDeprecated GIT_CONFIG_VALUE_0=false
 if [[ "$BASE_SHA" == "$NO_PRIOR_STATE" ]]; then
   printf '{"controllers":{}}\n' >"$temporary_directory/previous-fleet.json"
-elif ! git show "$BASE_SHA:fleet.json" >"$temporary_directory/previous-fleet.json"; then
+elif ! git cat-file blob "$BASE_SHA:fleet.json" >"$temporary_directory/previous-fleet.json"; then
   echo 'nonzero base is missing its committed fleet.json' >&2
   exit 1
 fi

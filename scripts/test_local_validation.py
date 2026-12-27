@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import io
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -1033,17 +1034,24 @@ print("public leader", flush=True)
 
     def test_nonzero_base_requires_its_own_fleet_in_both_policy_stages(self) -> None:
         trusted = Path(__file__).resolve().parents[1]
-        shutil.copyfile(trusted / "fleet.json", self.repository / "fleet.json")
+        fleet = self.repository / "fleet.json"
+        fleet.mkdir()
+        (fleet / "README").touch()
+        self.git("add", "fleet.json")
+        self.git("commit", "-qm", "test: directory instead of a fleet file")
+        directory_base = self.git("rev-parse", "HEAD")
+        self.git("rm", "-qr", "fleet.json")
+        shutil.copyfile(trusted / "fleet.json", fleet)
         shutil.copytree(trusted / "examples/multi-host", self.repository / "examples/multi-host")
         self.git("add", ".")
         self.git("commit", "-qm", "test: introduce configuration")
         self.git("replace", self.base, "HEAD")
-        for static in ("true", "false"):
-            with self.subTest(static=static):
+        for base, static in itertools.product((self.base, directory_base), ("true", "false")):
+            with self.subTest(base=base, static=static):
                 result = subprocess.run(
                     ["bash", str(trusted / "scripts/validate-local-configuration.sh")],
                     env={"PATH": os.defpath, "CI_FLEET_VALIDATION_ROOT": str(self.repository),
-                         "CI_FLEET_VALIDATOR_ROOT": str(trusted), "CI_FLEET_VALIDATION_BASE": self.base,
+                         "CI_FLEET_VALIDATOR_ROOT": str(trusted), "CI_FLEET_VALIDATION_BASE": base,
                          "CI_FLEET_TEMPLATE_FIXTURES": "true", "CI_FLEET_CONFIG_ONLY": "true",
                          "CI_FLEET_STATIC_ENGINE_POLICY": static},
                     capture_output=True, text=True)
