@@ -329,3 +329,39 @@ hosted requirements to policy v2 is a separate explicit operator choice.
 This documentation provisions no keys, credentials, policies or settings. Host
 acceptance, recovery testing, release publication and private-adopter rollout
 remain separately authorized steps.
+
+## Check a selective v1.0.0 adoption
+
+Some configurations kept the v1.0.0 release record and imported individual
+fixes. Use this supplemental check when they lack the complete updater or
+candidate harness. Select the suite and the two Git identities independently
+of the proposed changes. Use a clean, protected, complete local repository
+with its actual integrated predecessor. A bare clone also works.
+
+```bash
+python3 -I /trusted/template/scripts/check_selective_adopter.py \
+  --repository "$repository" --source "$source" --base "$base"
+```
+
+The [selective check](../scripts/check_selective_adopter.py) accepts only
+the original v1.0.0 tag record and the exact
+[compatibility file](../examples/selective-v1/template-compatibility.json).
+It verifies both commits, the strict fleet transition, active and optional
+pending evidence, and the source tree's file names. Each commit must supply
+regular files for the release record, compatibility file, fleet and active
+evidence. For first integration only, pass forty zeroes as the base. This
+uses an empty predecessor. A missing file on a real predecessor fails.
+
+Run the command from a reviewed template with Python 3.11 or later and Git.
+It reads committed blobs and executes only the trusted suite. It does not
+test candidate implementations or establish trusted release provenance.
+Keep the existing private regression inventory, scanner, initializer, delivery
+checks and rollout suite. Keep the deployment boundary at its reviewed version.
+For a full import run the complete suite, including the derived checks.
+No missing file automatically selects the partial path.
+
+For an isolated ordinary task, use the configuration bundle example from
+an independently pinned ci-fleet revision that contains it. The packager
+takes the reviewed template commit separately. Keep the package private
+because it contains committed history. Compare results against the same
+inputs before changing any required workflow. Delete the package after use.

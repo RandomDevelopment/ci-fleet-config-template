@@ -41,6 +41,85 @@ IMPLEMENTATIONS = (
 )
 
 
+class SelectiveAdopterTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.repo = Path(temporary.name)
+        self.suite = TRUSTED_FIXTURE_ROOT
+        self.git("init", "-q", "--template=")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+        (self.repo / "TEMPLATE_RELEASE").write_text("v1.0.0 0e54aaa09d0565ce103035f213953639fc068a73\n")
+        shutil.copyfile(self.suite / "examples/selective-v1/template-compatibility.json",
+                        self.repo / "template-compatibility.json")
+        (self.repo / "engine-rollout-evidence.json").write_text(
+            '{"schema_version":1,"status_reporting_engine_capabilities":{}}')
+        subprocess.run([sys.executable, str(self.suite / "scripts/init.py"), "--organization", "test-company",
+                        "--project", "test-app", "--engine-ref", "1" * 40, "--architecture", "amd64",
+                        "--controller-image-digest", "sha256:" + "4" * 64, "--runner-image-digest", "sha256:" + "3" * 64,
+                        "--output", str(self.repo / "fleet.json")], check=True, capture_output=True)
+        self.base = self.commit()
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.repo), *args], text=True).strip()
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "test: record selected inputs")
+        return self.git("rev-parse", "HEAD")
+
+    def check(self, source, base, valid=False):
+        result = subprocess.run([sys.executable, "-I", str(self.suite / "scripts/check_selective_adopter.py"),
+                                 "--repository", str(self.repo), "--source", source, "--base", base],
+                                capture_output=True, text=True, timeout=10, env={**os.environ, "GIT_DIR": "/missing"})
+        self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
+        if valid:
+            self.assertIn(source, result.stdout)
+            self.assertIn(base, result.stdout)
+        else:
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_first_integration_and_unmodified_transition_ignore_candidate_code_and_dirty_inputs(self):
+        self.check(self.base, "0" * 40, valid=True)
+        (self.repo / "scripts").mkdir()
+        (self.repo / "scripts/validate.py").write_text("raise SystemExit(99)\n")
+        source = self.commit()
+        (self.repo / "fleet.json").write_text("null")
+        self.check(source, self.base, valid=True)
+        self.check(self.base, source)
+        self.check(source, "HEAD")
+        self.check(self.commit(), self.base)
+
+    def test_rejects_changed_baseline_and_missing_or_nonregular_inputs_on_either_side(self):
+        for name in ("TEMPLATE_RELEASE", "template-compatibility.json", "engine-rollout-evidence.json", "fleet.json"):
+            with self.subTest(name=name):
+                path = self.repo / name
+                original = path.read_bytes()
+                if name in ("TEMPLATE_RELEASE", "template-compatibility.json"):
+                    path.write_text("{}")
+                elif name == "fleet.json":
+                    path.unlink()
+                else:
+                    path.unlink()
+                    path.symlink_to("fleet.json")
+                invalid = self.commit()
+                self.check(invalid, self.base)
+                path.unlink(missing_ok=True)
+                path.write_bytes(original)
+                self.check(self.commit(), invalid)
+
+    def test_pending_evidence_and_forbidden_paths_are_in_scope(self):
+        next_evidence = self.repo / "next-engine-rollout-evidence.json"
+        next_evidence.write_text('{"schema_version":true,"status_reporting_engine_capabilities":{}}')
+        invalid = self.commit()
+        self.check(invalid, self.base)
+        next_evidence.unlink()
+        self.check(self.commit(), invalid)
+        (self.repo / "unexpected.pem").write_text("fixture")
+        self.check(self.commit(), self.base)
+
+
 class CandidateRunnerTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()

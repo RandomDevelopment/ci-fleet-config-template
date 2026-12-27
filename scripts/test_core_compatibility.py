@@ -48,6 +48,8 @@ STANDALONE_FILES = {
     "docs/UPDATING.md",
     "engine-rollout-evidence.json",
     "examples/docker-network-policy.json",
+    "examples/selective-v1/template-compatibility.json",
+    "scripts/check_selective_adopter.py",
     "examples/multi-host/fleet.json",
     "fleet.json",
     "fleet.schema.json",
@@ -87,7 +89,7 @@ ALLOWED_STANDALONE_HASHES = {
         "3fffaa1b988077f7995b0c2ff9691af971ac042c870ebfbf6656b24c20c05593",
     ),
     "fleet.schema.json": (
-        "7eb412024675f976004b4b85df7eb545cabf66c0479813fbc097db85af6f2451",
+        "929173ab5d45baa25f1ef206cb1325ae338c5c0e1ad2d6b249bab08eb9be304b",
         "dbcddbb04abf6e209fa86baf5475cdae81cac0a4a5d95ad300d978c3a86e99d3",
     ),
     "scripts/init.py": (
@@ -95,7 +97,7 @@ ALLOWED_STANDALONE_HASHES = {
         "cae2c34239fe1d40218107072ce91ca1f3c0f23c841e8e9845150edb51fc859a",
     ),
     "scripts/validate.py": (
-        "554a4a374d9e0dafbe81a5e458097d4aeca13d8299159ab79cc84b7fbbe51fca",
+        "06ec05fcbd5c98525f44c823752d19a8d532acf0420732cc50d9186af7ebf854",
         "bc2398b470625939b6228146b3ad2bae768244d58b1b7e2c47e4be2764a54ca9",
     ),
 }

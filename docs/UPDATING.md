@@ -36,6 +36,14 @@ template specification.
 For validation policy changes, use [hosted cutover and rollback](#local-validation-and-hosted-cutover).
 For recurring published updates, see [weekly update PRs](#weekly-template-update-prs).
 
+Before importing the development validator, check your inventory. The names
+`development`, `staging` and `production` must match their host group class.
+Production by name or class requires manual deployment and approval. Each
+pool needs a distinct non-default runner group. Controllers in a pool can
+share routing labels, but two pools cannot claim the same label. Check the
+workflows that select those labels before renaming one. Remove case-only
+duplicates from each pool's repository allowlist.
+
 ## Which version are you changing?
 
 | Version | Where to look | What it governs |
@@ -587,21 +595,39 @@ and separately authorized host acceptance are distinct milestones.
 
 ### Worker diagnostics
 
-Durable worker diagnostics became available in ci-fleet
-`326d4f05355fb74e2ffec10a48e8eb5b727052e6`. If you already run the optional
-worker observer, use a [reviewed engine promotion](#upgrade-an-image-enforced-controller)
-and retain its approved HTTPS gateway. The view uses the existing
-`endpoint_observation_ui` capability. It requires no schema, initializer or
-policy validation changes, no new capability field and no data migration.
+The development template adds the optional [worker observer contract](https://github.com/RandomDevelopment/ci-fleet/blob/378cc8292a8203f92c89b6d079a251489907e0d5/docs/WORKER-VIEWS.md#enable-and-check-the-observer).
+The published v1.0.0 and v1.1.0 templates and the ordinary-CI reference
+validator at `840fb9be8a1c69404a5eebcf17855eff13c6c928` predate this feature.
+Review and update every validator used for admission before introducing either
+field. Retain existing evidence during an import.
 
-This template's validator rejects `endpoint_ui`
-and rejects `endpoint_observation_ui` in both active and pending evidence.
-Before enabling the observer for the first time, adopt independently reviewed
-schema and validator support. Follow the
-[observer setup procedure](https://github.com/RandomDevelopment/ci-fleet/blob/326d4f05355fb74e2ffec10a48e8eb5b727052e6/docs/WORKER-VIEWS.md#enable-and-check-the-observer)
-to verify the image-enforced runtime and integrate its capability evidence.
-Prepare the separately approved HTTPS gateway and enable the observer in a
-later reviewed commit. Verify activation and recovery on the authorized worker.
+The initializer leaves the observer off. Active and pending capability records
+can include a boolean `endpoint_observation_ui` while the observer is off.
+For a new controller, omit `endpoint_ui` through first installation. For an
+existing controller, follow the [engine promotion steps](#upgrade-an-image-enforced-controller)
+and promote the matching pending record unchanged. Verify the image-enforced
+runtime and integrate `endpoint_observation_ui: true` for that controller and
+engine before enabling the observer.
+
+Prepare the separately approved HTTPS gateway and follow the
+[observer setup procedure](https://github.com/RandomDevelopment/ci-fleet/blob/326d4f05355fb74e2ffec10a48e8eb5b727052e6/docs/WORKER-VIEWS.md#enable-and-check-the-observer).
+In a later commit, add the following controller field with the engine and
+active evidence unchanged.
+
+```json
+{
+  "endpoint_ui": {
+    "enabled": true,
+    "access_file": "/etc/ci-fleet/observer/access.json"
+  }
+}
+```
+
+Keep the access file itself on the worker. Verify activation and recovery on
+the authorized worker. To disable the observer, omit `endpoint_ui` and apply
+that change before changing the engine. Durable diagnostics became available
+in ci-fleet `326d4f05355fb74e2ffec10a48e8eb5b727052e6` and use the same
+capability and approved gateway.
 
 Open **Worker diagnostics** in Health or Configuration to
 [diagnose a worker failure](https://github.com/RandomDevelopment/ci-fleet/blob/326d4f05355fb74e2ffec10a48e8eb5b727052e6/docs/WORKER-VIEWS.md#diagnose-a-worker-failure).
