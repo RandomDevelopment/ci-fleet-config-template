@@ -2018,7 +2018,7 @@ class PolicyTests(unittest.TestCase):
         configuration = (ROOT / "scripts" / "validate-local-configuration.sh").read_text(encoding="utf-8")
         for required in (
             'BASE_SHA=${CI_FLEET_VALIDATION_BASE:',
-            'git show "$BASE_SHA:fleet.json"',
+            'git cat-file blob "$BASE_SHA:fleet.json" >"$temporary_directory/previous-fleet.json"',
             '--previous-config "$temporary_directory/previous-fleet.json"',
             'git show "$BASE_SHA:engine-rollout-evidence.json"',
             '--previous-rollout-evidence "$temporary_directory/previous-rollout-evidence.json"',
