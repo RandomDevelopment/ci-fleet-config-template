@@ -398,6 +398,8 @@ class UpdaterTests(unittest.TestCase):
         pr = None
 
         def fake_run(*args, **kwargs):
+            if args[:3] == ("git", "remote", "get-url"):
+                return b"https://github.com/fictional/config.git\n"
             if args[0] != "gh":
                 return real_run(*args, **kwargs)
             calls.append(args)
