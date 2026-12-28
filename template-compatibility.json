@@ -10,6 +10,7 @@
       "1c685dacc109597641fd13dfae48606e76f73ee7",
       "326d4f05355fb74e2ffec10a48e8eb5b727052e6",
       "357dbe97f24a5bd3b54e7205c2cee1e292ef080d",
+      "378cc8292a8203f92c89b6d079a251489907e0d5",
       "3796ca7177ba9c2debd96808f35bf3dfd3363d41",
       "3848226bb5a7ee5d8ba8b47d9e4b581e0c507ff8",
       "587dee67c792aa51526f4059829fef9f6c3ca932",
@@ -43,6 +44,11 @@
     "docker_storage_retention": {
       "support": "optional-engine-gated",
       "engine_capability": "docker_storage_retention"
+    },
+    "endpoint_ui": {
+      "support": "optional-staged",
+      "evidence_key": "endpoint_observation_ui",
+      "reviewed_core": "378cc8292a8203f92c89b6d079a251489907e0d5"
     }
   },
   "standalone_safety_deltas": [
@@ -70,6 +76,21 @@
       "path": "scripts/validate.py",
       "reviewed_core_gap": "non-strict fictional managed-image pin updates require host target-evidence promotion",
       "standalone_enforcement": "enforce managed-image target promotion for strict adopters; retain reporting/network predecessor checks in both modes"
+    },
+    {
+      "path": "scripts/validate.py",
+      "reviewed_core_gap": "the baseline rejects worker observer policy and capability evidence",
+      "standalone_enforcement": "accept boolean observer evidence independently of activation and require prior and current matching evidence for opt-in"
+    },
+    {
+      "path": "scripts/validate.py",
+      "reviewed_core_gap": "production checks depend on host class alone and pool admission checks omit routing and case conflicts",
+      "standalone_enforcement": "match named environment classes, require manual production approval, isolate pool labels and reject default groups and case-only repository duplicates"
+    },
+    {
+      "path": "scripts/validate.py",
+      "reviewed_core_gap": "malformed inventory lists can crash validation and numeric schema versions can pass with the wrong JSON type",
+      "standalone_enforcement": "check element types before membership and uniqueness and require integer schema versions"
     }
   ],
   "example_engine": {

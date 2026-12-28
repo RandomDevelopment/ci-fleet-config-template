@@ -234,6 +234,8 @@ def prepare_tree(head: str, baseline: dict, target: dict) -> tuple[str, list[str
             output = merged.stdout.decode().split("\0")
             if merged.returncode:
                 reasons.extend(f"Merge conflict in {path}" for path in output[1:] if path)
+                if not reasons:
+                    reasons.append("Git reported a merge conflict without naming a path.")
             else:
                 git("read-tree", output[0], env=env)
                 for path in adopter_tree.keys() | target_tree.keys() | base_tree.keys():

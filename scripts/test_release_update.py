@@ -260,49 +260,83 @@ class ReleaseUpdateTests(unittest.TestCase):
         )
         return adopter
 
-    def merge_release(self, adopter: Path, release_commit: str) -> None:
-        merge = subprocess.run(
-            ["git", "-C", str(adopter), "merge", "--no-ff", "--no-commit",
-             "--allow-unrelated-histories", release_commit],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        self.assertIn(merge.returncode, (0, 1))
-
-    def validate_adopter(self, adopter: Path) -> None:
-        git(adopter, "add", ".")
-        subprocess.run(
-            [str(adopter / "scripts" / "validate.sh"), "--strict"],
-            cwd=adopter, check=True, stdout=subprocess.DEVNULL,
-        )
-
-    def test_legacy_adopter_keeps_new_template_rollout_evidence(self) -> None:
+    def import_snapshot(self, adopter: Path, template: Path, baseline: str, tag: str | None = None) -> None:
         guide = (ROOT / "docs" / "UPDATING.md").read_text(encoding="utf-8")
-        conditional_restore = 'if git cat-file -e "$ADOPTER_HEAD:engine-rollout-evidence.json" 2>/dev/null; then' in guide
+        guide = guide.split("## GitHub template repositories have no fork ancestry\n", 1)[1]
+        published, rest = guide.split("### Import an unpublished reviewed revision\n", 1)
+        unpublished, check = rest.split("### Check the committed import\n", 1)
+
+        def commands(section: str) -> list[str]:
+            return [textwrap.dedent(block.split("```", 1)[0]) for block in section.split("```bash\n")[1:]]
+
+        steps = commands(published)
+        source = git(template, "rev-parse", (tag or "HEAD") + "^{commit}", capture=True)
+        if tag is None:
+            stage = next(block for block in steps if "TEMPLATE_BASE=" in block)
+            steps = commands(unpublished)
+            steps.insert(1, stage)
+        script = "\n".join([*steps, commands(check)[0]])
+        script = script.replace("https://github.com/RandomDevelopment/ci-fleet-config-template.git", "$FIXTURE_TEMPLATE")
+        script = script.replace("REPLACE_WITH_PRIOR_TEMPLATE_COMMIT", baseline)
+        script = script.replace("REPLACE_WITH_REVIEWED_TAG", tag or "")
+        script = script.replace("REPLACE_WITH_REVIEWED_FULL_TEMPLATE_SHA", source)
+        base = git(adopter, "rev-parse", "HEAD", capture=True)
+        result = subprocess.run(["bash", "-e", "-c", script], cwd=adopter, capture_output=True, text=True,
+                                env={**os.environ, "FIXTURE_TEMPLATE": str(template)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        head = git(adopter, "rev-parse", "HEAD", capture=True)
+        self.assertEqual(git(adopter, "rev-list", "--reverse", f"{base}..{head}", capture=True), head)
+        self.assertEqual(git(adopter, "show", "-s", "--format=%P", head, capture=True), base)
+        tree = git(template, "rev-parse", source + "^{tree}", capture=True)
+        if baseline == "none":
+            baseline = git(adopter, "hash-object", "-t", "tree", "/dev/null", capture=True)
+        self.assertEqual(git(adopter, "show", "-s", "--format=%B", head, capture=True),
+                         f"chore: import reviewed template snapshot\n\nTemplate-base: {baseline}\n"
+                         f"Template-commit: {source}\nTemplate-tree: {tree}")
+        self.assertEqual(git(adopter, "status", "--porcelain", capture=True), "")
+
+    def test_first_release_then_unpublished_snapshot_preserves_local_edits(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             template = self.create_template(root, "template release")
+            git(template, "tag", "-a", "v1.2.0", "-m", "template release")
             release_commit = git(template, "rev-parse", "HEAD", capture=True)
             expected_evidence = (template / "engine-rollout-evidence.json").read_bytes()
 
             adopter = self.create_adopter(root, template, "legacy")
             git(adopter, "add", "fleet.json")
             git(adopter, "commit", "-qm", "legacy adopter state")
-            adopter_head = git(adopter, "rev-parse", "HEAD", capture=True)
             expected_fleet = (adopter / "fleet.json").read_bytes()
             git(adopter, "remote", "add", "template", str(template))
-            git(adopter, "fetch", "template", release_commit)
 
-            self.merge_release(adopter, release_commit)
-            restore_paths = ["fleet.json"]
-            if not conditional_restore:
-                restore_paths.append("engine-rollout-evidence.json")
-            git(adopter, "restore", f"--source={adopter_head}", "--staged", "--worktree", "--", *restore_paths)
-
+            self.import_snapshot(adopter, template, "none", "v1.2.0")
+            release_oid = git(template, "rev-parse", "v1.2.0", capture=True)
+            self.assertEqual((adopter / "TEMPLATE_RELEASE").read_text(), f"v1.2.0 {release_oid}\n")
             self.assertEqual((adopter / "fleet.json").read_bytes(), expected_fleet)
             self.assertEqual((adopter / "engine-rollout-evidence.json").read_bytes(), expected_evidence)
-            git(adopter, "diff", "--cached", "--exit-code", adopter_head, "--", "fleet.json")
-            git(adopter, "diff", "--cached", "--exit-code", release_commit, "--", "engine-rollout-evidence.json")
-            self.validate_adopter(adopter)
+            git(adopter, "diff", "--exit-code", release_commit, "HEAD", "--", ".",
+                ":(exclude)fleet.json", ":(exclude)TEMPLATE_RELEASE")
+
+            original = (template / "README.md").read_bytes()
+            (adopter / "README.md").write_bytes(original + b"Local procedure\n")
+            (adopter / "local-only").write_text("keep\n")
+            git(adopter, "add", ".")
+            git(adopter, "commit", "-qm", "docs: retain local procedure")
+            prior = git(adopter, "rev-parse", "HEAD", capture=True)
+
+            (template / "README.md").write_bytes(b"New upstream guidance\n" + original)
+            (template / "next-engine-rollout-evidence.json").write_text("{}\n")
+            (template / "TEMPLATE_RELEASE").write_text("upstream record\n")
+            git(template, "rm", "-q", ".github/dependabot.yml", "engine-rollout-evidence.json")
+            git(template, "add", ".")
+            git(template, "commit", "-qm", "another nonconforming template subject")
+
+            self.import_snapshot(adopter, template, release_commit)
+            self.assertEqual((adopter / "README.md").read_bytes(),
+                             b"New upstream guidance\n" + original + b"Local procedure\n")
+            self.assertFalse((adopter / ".github/dependabot.yml").exists())
+            git(adopter, "diff", "--exit-code", prior, "HEAD", "--", ".",
+                ":(exclude)README.md", ":(exclude).github/dependabot.yml")
 
     def test_published_release_evidence_preserves_historical_preparation(self) -> None:
         release_notes = (ROOT / "docs" / "RELEASE.md").read_text(encoding="utf-8")
@@ -367,14 +401,18 @@ class ReleaseUpdateTests(unittest.TestCase):
             )
             self.assertNotEqual(temporary_ref.returncode, 0)
 
-    def test_fictional_unrelated_adopter_update_preserves_config_and_detects_rewrite(self) -> None:
+    def test_published_snapshot_preserves_config_and_detects_rewrite(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             template = self.create_template(root, "template v1.0.0")
             git(template, "tag", "-a", "v1.0.0", "-m", "v1.0.0")
             release_oid = git(template, "rev-parse", "v1.0.0", capture=True)
+            baseline = git(template, "rev-parse", "HEAD", capture=True)
 
             adopter = self.create_adopter(root, template, "fictional")
+            git(adopter, "remote", "add", "template", str(template))
+            git(adopter, "fetch", "--no-tags", "template", baseline)
+            git(adopter, "restore", f"--source={baseline}", "--staged", "--worktree", "--", ".", ":(exclude)fleet.json")
             (adopter / "TEMPLATE_RELEASE").write_text(f"v1.0.0 {release_oid}\n", encoding="utf-8")
             staged_evidence = {
                 "schema_version": 1,
@@ -401,51 +439,21 @@ class ReleaseUpdateTests(unittest.TestCase):
             git(adopter, "commit", "-qm", "adopter state")
 
             (template / "release-marker").write_text("v1.2.0\n", encoding="utf-8")
-            git(template, "add", "release-marker")
+            (template / "next-engine-rollout-evidence.json").write_text("{}\n")
+            git(template, "rm", "-q", "engine-rollout-evidence.json")
+            git(template, "add", ".")
             git(template, "commit", "-qm", "template v1.2.0")
             git(template, "tag", "-a", "v1.2.0", "-m", "v1.2.0")
-            git(adopter, "remote", "add", "template", str(template))
             release = fetch_recorded_release(adopter, "v1.2.0")
             self.assertEqual(release.returncode, 0, release.stderr)
             new_oid, release_commit = release.stdout.split()
             adopter_head = git(adopter, "rev-parse", "HEAD", capture=True)
-            expected_fleet = (adopter / "fleet.json").read_bytes()
-            expected_evidence = (adopter / "engine-rollout-evidence.json").read_bytes()
-            expected_next_evidence = (adopter / "next-engine-rollout-evidence.json").read_bytes()
-            self.merge_release(adopter, release_commit)
-            git(
-                adopter,
-                "restore",
-                f"--source={adopter_head}",
-                "--staged",
-                "--worktree",
-                "--",
-                "fleet.json",
-                "engine-rollout-evidence.json",
-                "next-engine-rollout-evidence.json",
-            )
-            self.assertEqual((adopter / "fleet.json").read_bytes(), expected_fleet)
-            self.assertEqual((adopter / "engine-rollout-evidence.json").read_bytes(), expected_evidence)
-            self.assertEqual(
-                (adopter / "next-engine-rollout-evidence.json").read_bytes(),
-                expected_next_evidence,
-            )
-            git(
-                adopter,
-                "diff",
-                "--cached",
-                "--exit-code",
-                adopter_head,
-                "--",
-                "fleet.json",
-                "engine-rollout-evidence.json",
-                "next-engine-rollout-evidence.json",
-            )
-            self.validate_adopter(adopter)
-            with (adopter / "TEMPLATE_RELEASE").open("a", encoding="utf-8") as record:
-                record.write(f"v1.2.0 {new_oid}\n")
-            git(adopter, "add", "TEMPLATE_RELEASE")
-            git(adopter, "commit", "-qm", "update to template v1.2.0")
+            self.import_snapshot(adopter, template, baseline, "v1.2.0")
+            git(adopter, "diff", "--exit-code", adopter_head, "HEAD", "--", ".",
+                ":(exclude)release-marker", ":(exclude)TEMPLATE_RELEASE")
+            git(adopter, "diff", "--exit-code", release_commit, "HEAD", "--", "release-marker")
+            self.assertEqual((adopter / "TEMPLATE_RELEASE").read_text(),
+                             f"v1.0.0 {release_oid}\nv1.2.0 {new_oid}\n")
 
             git(template, "tag", "-f", "-a", "v1.2.0", "-m", "rewritten message")
             same_commit_rewrite = fetch_recorded_release(adopter, "v1.2.0")

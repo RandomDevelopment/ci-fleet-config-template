@@ -218,6 +218,67 @@ class PolicyTests(unittest.TestCase):
                     command.extend(("--" + option, str(path)))
             return subprocess.run(command, capture_output=True, text=True)
 
+    def test_observer_requires_integrated_evidence_before_activation(self):
+        previous, name, active, pending = self.pending_rollout()
+        pending[name]["endpoint_observation_ui"] = True
+        result = self.rollout_cli(previous, previous, active, active, current_pending=pending)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        current = copy.deepcopy(previous)
+        current["controllers"][name]["engine_ref"] = pending[name]["engine_ref"]
+        current["managed_images"]["a" * 40] = copy.deepcopy(next(iter(previous["managed_images"].values())))
+        result = self.rollout_cli(previous, current, active, pending, pending)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        enabled = copy.deepcopy(current)
+        enabled["controllers"][name]["endpoint_ui"] = {"enabled": True, "access_file": "/etc/ci-fleet/observer/access.json"}
+        result = self.rollout_cli(current, enabled, pending, pending)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        incumbent = copy.deepcopy(previous)
+        incumbent["controllers"][name]["endpoint_ui"] = enabled["controllers"][name]["endpoint_ui"]
+        supported = {name: {**active[name], "endpoint_observation_ui": True}}
+        result = self.rollout_cli(incumbent, enabled, supported, pending, pending)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        incumbent["controllers"][name]["endpoint_ui"] = None
+        result = self.rollout_cli(incumbent, enabled, supported, pending, pending)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("endpoint_ui: requires prior rollout evidence", result.stderr)
+        validation = Validation()
+        validate_transition(current, enabled, pending, validation)
+        self.assertTrue(any("endpoint_ui: requires prior rollout evidence" in error for error in validation.errors))
+        for prior in ({}, active, {name: {**pending[name], "endpoint_observation_ui": False}}):
+            with self.subTest(prior=prior):
+                result = self.rollout_cli(current, enabled, prior, pending)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("requires prior rollout evidence", result.stderr)
+        result = self.rollout_cli(current, enabled, pending, {})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires worker observer capability evidence", result.stderr)
+        result = self.rollout_cli(previous, enabled, active, pending, pending)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires prior rollout evidence", result.stderr)
+        result = self.rollout_cli(enabled, previous, pending, active, active)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be removed in an earlier commit", result.stderr)
+        result = self.rollout_cli(enabled, current, pending, pending)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        validation = Validation()
+        validate_transition({"controllers": {}}, enabled, pending, validation)
+        self.assertTrue(any("endpoint_ui: must be omitted" in error for error in validation.errors))
+
+    def test_observer_requires_boolean_evidence_and_fixed_access(self):
+        config, name, active, pending = self.pending_rollout()
+        for record in (active, pending):
+            record[name]["endpoint_observation_ui"] = 1
+            result = self.rollout_cli(config, config, {}, record if record is active else {},
+                                      current_pending=record if record is pending else None)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("endpoint_observation_ui: must be a boolean", result.stderr)
+        controller = config["controllers"][name]
+        controller["endpoint_ui"] = {"enabled": 1, "access_file": "untrusted.json"}
+        self.assert_rejected(config, "endpoint_ui.enabled: must be true")
+        self.assert_rejected(config, "endpoint_ui.access_file: must use the fixed")
+        del config["managed_images"]
+        self.assert_rejected(config, "endpoint_ui: requires image-enforced desired state")
+
     def test_cli_fictional_pin_updates_keep_strict_and_optional_evidence_guards(self):
         previous, name, active, pending = self.pending_rollout()
         network = previous["controllers"][name].pop("docker_network_policy")
@@ -853,6 +914,12 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn("docker_network_policy", controller["required"])
         self.assertNotIn("status_reporting", controller["required"])
         self.assertNotIn("docker_storage_retention", controller["required"])
+        self.assertNotIn("endpoint_ui", controller["required"])
+        observer = controller["properties"]["endpoint_ui"]
+        self.assertFalse(observer["additionalProperties"])
+        self.assertEqual(observer["required"], ["enabled", "access_file"])
+        self.assertIs(observer["properties"]["enabled"]["const"], True)
+        self.assertEqual(observer["properties"]["access_file"]["const"], "/etc/ci-fleet/observer/access.json")
         retention = controller["properties"]["docker_storage_retention"]
         self.assertFalse(retention["additionalProperties"])
         self.assertEqual(retention["required"], ["exclusive_fleet_daemon"])
@@ -1708,6 +1775,7 @@ class PolicyTests(unittest.TestCase):
             )
         controller = first_controller(config)
         self.assertNotIn("status_reporting", controller)
+        self.assertNotIn("endpoint_ui", controller)
         self.assertNotIn("docker_network_policy", controller)
         self.assertNotIn("docker_storage_retention", controller)
         self.assertEqual(errors_for(config), [])
@@ -1828,6 +1896,7 @@ class PolicyTests(unittest.TestCase):
                         self.assertNotIn("docker_network_policy", controller)
                         self.assertNotIn("status_reporting", controller)
                         self.assertNotIn("docker_storage_retention", controller)
+                        self.assertNotIn("endpoint_ui", controller)
                         self.assertEqual(
                             controller["engine_ref"],
                             "840fb9be8a1c69404a5eebcf17855eff13c6c928",
@@ -1861,7 +1930,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(compatibility["template_contract"]["managed_image_identity"], "runtime-source-capability")
         self.assertEqual(
             set(compatibility["optional_capabilities"]),
-            {"status_reporting", "docker_network_policy", "docker_default_bridge_cidr", "docker_storage_retention"},
+            {"status_reporting", "docker_network_policy", "docker_default_bridge_cidr", "docker_storage_retention", "endpoint_ui"},
         )
         self.assertTrue(all(
             value["support"] == "optional-staged"
@@ -1871,6 +1940,10 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(compatibility["optional_capabilities"]["docker_default_bridge_cidr"]["evidence_key"], "docker_default_bridge_cidr_config")
         self.assertEqual(compatibility["optional_capabilities"]["docker_storage_retention"], {
             "support": "optional-engine-gated", "engine_capability": "docker_storage_retention",
+        })
+        self.assertEqual(compatibility["optional_capabilities"]["endpoint_ui"], {
+            "support": "optional-staged", "evidence_key": "endpoint_observation_ui",
+            "reviewed_core": "378cc8292a8203f92c89b6d079a251489907e0d5",
         })
         self.assertEqual(compatibility["standalone_safety_deltas"], [
             {
@@ -1897,6 +1970,21 @@ class PolicyTests(unittest.TestCase):
                 "path": "scripts/validate.py",
                 "reviewed_core_gap": "non-strict fictional managed-image pin updates require host target-evidence promotion",
                 "standalone_enforcement": "enforce managed-image target promotion for strict adopters; retain reporting/network predecessor checks in both modes"
+            },
+            {
+                "path": "scripts/validate.py",
+                "reviewed_core_gap": "the baseline rejects worker observer policy and capability evidence",
+                "standalone_enforcement": "accept boolean observer evidence independently of activation and require prior and current matching evidence for opt-in"
+            },
+            {
+                "path": "scripts/validate.py",
+                "reviewed_core_gap": "production checks depend on host class alone and pool admission checks omit routing and case conflicts",
+                "standalone_enforcement": "match named environment classes, require manual production approval, isolate pool labels and reject default groups and case-only repository duplicates"
+            },
+            {
+                "path": "scripts/validate.py",
+                "reviewed_core_gap": "malformed inventory lists can crash validation and numeric schema versions can pass with the wrong JSON type",
+                "standalone_enforcement": "check element types before membership and uniqueness and require integer schema versions"
             }
         ])
         self.assertEqual(compatibility["example_engine"]["commit"], "840fb9be8a1c69404a5eebcf17855eff13c6c928")
@@ -2137,6 +2225,62 @@ class PolicyTests(unittest.TestCase):
         config = copy.deepcopy(reference_config())
         config["runner_pools"]["trusted-ci"]["public_repositories"] = True
         self.assert_rejected(config, "trusted private repositories")
+
+    def test_pool_admission_requires_distinct_labels_and_repositories(self):
+        config = reference_config()
+        pool = config["runner_pools"]["trusted-ci"]
+        other = copy.deepcopy(pool)
+        other["runner_group"] = "other-ci"
+        config["runner_pools"]["other-ci"] = other
+        self.assert_rejected(config, "must be unique across pools")
+        other["routing_labels"] = ["other-ci"]
+        self.assertEqual(errors_for(config), [])
+        other["runner_group"] = "default"
+        self.assert_rejected(config, "non-default")
+        other["runner_group"] = "other-ci"
+        other["allowed_repositories"].append(other["allowed_repositories"][0].upper())
+        self.assert_rejected(config, "must contain unique repositories")
+
+    def test_named_environments_cannot_change_class_or_hide_production(self):
+        config = reference_config()
+        production = config["environments"]["production"]
+        config["environments"]["release"] = dict(production, requires_approval=False)
+        production.update(host_group=config["environments"]["development"]["host_group"],
+                          automatic=True, requires_approval=False)
+        self.assert_rejected(config, "production.host_group: must match the named environment class")
+        self.assert_rejected(config, "production.automatic: production deployment must not be automatic")
+        for name in ("release", "production"):
+            self.assert_rejected(config, f"{name}.requires_approval: production deployment must require approval")
+
+    def test_schema_versions_must_be_integers(self):
+        config = reference_config()
+        config["schema_version"] = 3.0
+        self.assert_rejected(config, "$.schema_version")
+        for version in (1.0, True):
+            validation = Validation()
+            validate_rollout_evidence({"schema_version": version, "status_reporting_engine_capabilities": {}}, validation)
+            self.assertTrue(any("schema_version" in error for error in validation.errors))
+
+    def test_malformed_inventory_values_report_the_field(self):
+        config = reference_config()
+        self.assertEqual(errors_for(config), [])
+        pool = config["runner_pools"]["trusted-ci"]
+        env = config["environments"]["production"]
+        for section, field in ((pool, "routing_labels"), (pool, "allowed_repositories"),
+                               (env, "required_secret_names"), (first_project(config), "deployments")):
+            original = section[field]
+            for bad in ([], {}, None, 1):
+                with self.subTest(field=field, value=bad):
+                    section[field] = [*original, bad]
+                    self.assert_rejected(config, f"{field}[{len(original)}]")
+            section[field] = [*original, original[0]]
+            self.assert_rejected(config, f"{field}: must contain unique")
+            section[field] = original
+        env["host_group"] = []
+        self.assert_rejected(config, "production.host_group:")
+        config = reference_config()
+        config["runner_pools"]["trusted-ci"] = []
+        self.assert_rejected(config, "trusted-ci: must be an object")
 
     def test_duplicate_runner_group_is_rejected(self) -> None:
         config = copy.deepcopy(reference_config())
