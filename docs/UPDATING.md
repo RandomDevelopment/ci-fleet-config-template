@@ -11,6 +11,13 @@ configuration, runtime engine and executing manager before planning host work.
 
 If the installed baseline supports bootstrap, use its reviewed engine
 revision for [owner-authorized GitHub App bootstrap and verification](../README.md#owner-authorized-github-app-bootstrap).
+The current template pin (`840fb9b`) does not check the parent during bootstrap.
+Engines with the [`d69540d` bootstrap check](https://github.com/RandomDevelopment/ci-fleet/blob/d69540d80dbcf54518f1ea58db652a8d6ab2db01/docs/GITHUB-APP-SETUP.md#bootstrap-on-the-target-host)
+also compare the fleet and rollout evidence with the first parent, if any.
+If validation fails, stop and retain the prior reviewed pin and evidence.
+Restore missing history for the same configuration commit before retrying.
+This check alone requires no schema change, capability record or manager staging.
+
 Before reporting consumer readiness, obtain separate
 [live runner-group admission evidence](#live-runner-group-admission) using the
 read-only observer on an authorized operator machine, even after bootstrap

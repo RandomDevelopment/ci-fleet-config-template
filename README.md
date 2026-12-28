@@ -118,11 +118,52 @@ project name so concurrent jobs cannot share resources.
 ### Owner-authorized GitHub App bootstrap
 
 For subsequent controller setups, an organization owner can authorize live
-bootstrap once the target host has a reviewed local configuration checkout
-containing the full reviewed commit. Use that checkout as `--config-repo`
-and the commit as `--config-ref`. The selected controller pool must match the
+bootstrap once the target host has a local checkout of the reviewed, merged
+configuration. Use that checkout as `--config-repo` and the full commit SHA
+as `--config-ref`. The selected controller pool must match the
 requested organization, runner group and project allowlist. See the [pinned setup guide](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/GITHUB-APP-SETUP.md#bootstrap-on-the-target-host)
 for the App and callback setup.
+
+Engines with the [bootstrap check introduced in `d69540d`](https://github.com/RandomDevelopment/ci-fleet/blob/d69540d80dbcf54518f1ea58db652a8d6ab2db01/docs/GITHUB-APP-SETUP.md#bootstrap-on-the-target-host)
+also need the first parent of the reviewed configuration commit, if one
+exists. Before contacting GitHub, bootstrap validates the committed
+`fleet.json` and any active and pending rollout evidence against that parent.
+The template's `840fb9b` pin does not perform this comparison.
+
+In the local checkout of the fictional `example-org/config` repository,
+replace the example SHA with the full reviewed `--config-ref`. Inspect the
+raw commit because a shallow clone can hide a parent from `git log`.
+
+```bash
+config_ref=0123456789abcdef0123456789abcdef01234567
+git cat-file commit "$config_ref"
+```
+
+If `git cat-file` fails, stop and restore the reviewed commit. A root commit
+has no `parent` header and needs no parent check. For an ordinary update,
+use its single `parent` header. For a merge, use the first one. Confirm that
+`^1` resolves to that SHA and that Git can read the parent's configuration.
+
+```bash
+git rev-parse --verify "$config_ref^1"
+git show "$config_ref^1:fleet.json" >/dev/null
+```
+
+If a shallow checkout lacks that history, deepen it from the verified
+`origin` and repeat the checks. Keep the same `--config-ref` throughout.
+
+```bash
+git fetch --deepen=1 origin "$config_ref"
+```
+
+If either check still fails, stop before bootstrap and restore a complete
+checkout of the reviewed revision.
+
+When no controller needs active evidence, the empty
+[`engine-rollout-evidence.json`](engine-rollout-evidence.json) is
+`{"schema_version":1,"status_reporting_engine_capabilities":{}}`.
+Omit `next-engine-rollout-evidence.json` when no records are pending.
+JSON `null` is invalid for either file in either commit.
 
 Use a dedicated runner group. Both validation and GitHub App bootstrap
 reject `default`. List each repository once regardless of case, with a
@@ -135,7 +176,7 @@ that GitHub lists the full repository name with numeric ID `123456`.
 Bootstrap grants a newly created runner group repository access by numeric ID
 before it verifies the group's repository membership.
 
-- Use `--dry-run` for the offline argument check.
+- Use `--dry-run` for the offline argument check. It skips checkout validation.
 - Run the live setup with neither mode flag. After it succeeds, run the
   bootstrap command with `--check` and the same identity, allowlist,
   `--config-repo` and `--config-ref` arguments. Omit `--install` during
