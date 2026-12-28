@@ -131,6 +131,7 @@ class LocalValidationTests(unittest.TestCase):
         code, result, commands = self.execute()
         self.assertEqual(code, 0, result)
         self.assertEqual(result["source"], self.source)
+        self.assertEqual(result["reviewed_head"], self.source)
         self.assertEqual(result["base"], self.base)
         self.assertEqual(result["tree"], self.git("rev-parse", "HEAD^{tree}"))
         self.assertEqual(result["suite_revision"], self.source)
@@ -934,17 +935,35 @@ print("public leader", flush=True)
         self.assertEqual(code, 1)
         self.assertEqual(result["status"], "failed")
 
+    def test_invalid_reviewed_head_fails_before_history_selection(self) -> None:
+        for value in ("", "HEAD"):
+            with self.subTest(reviewed_head=value):
+                self.args.reviewed_head = value
+                self.args.output = self.root / ("invalid-" + value)
+                code, result, commands = self.execute()
+                self.assertEqual(code, 1, result)
+                self.assertEqual(result["reviewed_head"], value)
+                self.assertIn("full available commit SHAs", result["error"])
+                self.assertNotIn("scanned_commits", result)
+                self.assertEqual(commands, [])
+
+    def test_reviewed_head_with_matching_tree_must_descend_from_base(self) -> None:
+        self.args.reviewed_head = self.git("commit-tree", "HEAD^{tree}", "-m", "test: unrelated reviewed head")
+        code, result, commands = self.execute()
+        self.assertEqual(code, 1, result)
+        self.assertIn("merge-base", result["error"])
+        self.assertIn(self.args.reviewed_head, result["error"])
+        self.assertEqual(commands, [])
+
     def test_original_reviewed_history_is_included_after_squash(self) -> None:
-        reviewed = self.source
         intermediate, self.args.reviewed_head = self.reviewed_history(
             "removed intermediate secret\n", "test: removed intermediate state", "test: identical final tree")
-        self.args.source = reviewed
         code, result, commands = self.execute()
         self.assertEqual(code, 0, result)
-        self.assertIn(intermediate, result["scanned_commits"])
-        self.assertIn(reviewed, result["scanned_commits"])
+        self.assertEqual(result["reviewed_head"], self.args.reviewed_head)
+        self.assertEqual(result["scanned_commits"], [self.source, intermediate, self.args.reviewed_head])
         self.assertEqual([c[-1] for c, _, _ in commands if "--commit-range" in c],
-                         [self.base + ".." + head for head in (reviewed, self.args.reviewed_head)])
+                         [self.base + ".." + head for head in (self.source, self.args.reviewed_head)])
 
     def test_syntax_checks_each_nested_script_and_fails_on_missing_inputs(self) -> None:
         nested = self.repository / "scripts/extra tools"

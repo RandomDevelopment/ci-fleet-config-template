@@ -154,6 +154,9 @@ Every nonzero base must contain a committed `fleet.json` and pass the usual
 ancestry and transition checks. Both policy stages reject a missing file or
 a directory named `fleet.json`.
 
+If you omit `--reviewed-head`, the launcher uses `--source` as the reviewed
+head. Passing `--reviewed-head ""` fails validation.
+
 When validating an applied merge or squash commit, add
 `--reviewed-head ORIGINAL_PR_HEAD_SHA`. Set `--source` to the applied commit
 and, when prior integrated state exists, `--base` to its first parent.
