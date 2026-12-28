@@ -93,11 +93,11 @@ ALLOWED_STANDALONE_HASHES = {
         "dbcddbb04abf6e209fa86baf5475cdae81cac0a4a5d95ad300d978c3a86e99d3",
     ),
     "scripts/init.py": (
-        "c162edeb88990a48b8e3061967466186bc15eab565aca185b75294fbb65823bb",
+        "e030ab56cc40b491a404e6e9858cd82a6ef6dd820d180081fcfb2a9bb1787588",
         "cae2c34239fe1d40218107072ce91ca1f3c0f23c841e8e9845150edb51fc859a",
     ),
     "scripts/validate.py": (
-        "58dcfd87affd24126775b8ff9ca01929d86c1edccb40c5ff7f81e531d05dd81d",
+        "715ddbd130bb5c7112e29079838ee624ae5d68409646a9fefee73d877eb801a1",
         "bc2398b470625939b6228146b3ad2bae768244d58b1b7e2c47e4be2764a54ca9",
     ),
 }

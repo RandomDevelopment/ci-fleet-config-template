@@ -34,6 +34,7 @@ UPSTREAM_INPUTS = (
     "README.md", "AGENTS.md", "docs/LOCAL-VALIDATION.md", "docs/UPDATING.md",
     "docs/RELEASE.md", "docs/DEPLOYMENT-POLICY.md",
     "docs/MANAGED-IMAGES.md", "docs/APT-CACHE.md", "SECURITY.md",
+    "examples/docker-network-policy.json", "THIRD_PARTY_NOTICES.md",
 )
 IMPLEMENTATIONS = (
     "scripts/validate.py", "scripts/validate.sh", "scripts/init.py", "scripts/init.sh",
