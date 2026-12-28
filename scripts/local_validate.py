@@ -225,7 +225,8 @@ def execute(args: argparse.Namespace) -> int:
     output = output_directory(args.output, args.repository, args.policy_repository)
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     report = {"schema_version": 1, "suite": SUITE, "profile": "full", "status": "incomplete",
-              "source": args.source, "reviewed_head": args.reviewed_head or args.source,
+              "source": args.source,
+              "reviewed_head": args.source if args.reviewed_head is None else args.reviewed_head,
               "base": args.base, "prior_state_absent": args.base == NO_PRIOR_STATE,
               "main": args.main, "policy": args.policy, "executor_revision": EXECUTOR_REVISION,
               "repository": args.repository_name, "pr_title": args.pr_title, "expected_skips": [], "tools": {},
@@ -422,7 +423,7 @@ def main() -> int:
     for name in ("source", "base", "main", "policy"):
         parser.add_argument("--" + name, required=True,
                             help="full commit SHA; base also accepts 40 zeroes for no prior integrated state" if name == "base" else None)
-    parser.add_argument("--reviewed-head")
+    parser.add_argument("--reviewed-head", help="full commit SHA of the original PR head (defaults to --source)")
     parser.add_argument("--pr-title")
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--output", type=Path, required=True)
