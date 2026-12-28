@@ -17,10 +17,25 @@ if [[ "$BASE_SHA" == "$NO_PRIOR_STATE" ]]; then
 elif ! git cat-file blob "$BASE_SHA:fleet.json" >"$temporary_directory/previous-fleet.json"; then
   echo 'nonzero base is missing its committed fleet.json' >&2
   exit 1
+else
+  # A symlink's blob contains its target text, which can itself be valid JSON.
+  git ls-tree "$BASE_SHA" -- fleet.json engine-rollout-evidence.json next-engine-rollout-evidence.json |
+    while read -r mode _ _ path; do
+      if [[ $mode != 100644 && $mode != 100755 ]]; then
+        echo "previous $path must be a regular file" >&2
+        exit 1
+      fi
+    done
 fi
 git ls-tree -rz --name-only HEAD >"$temporary_directory/tree-paths"
 args=(--config "$PWD/fleet.json" --tree-paths "$temporary_directory/tree-paths")
 if [[ ${CI_FLEET_TEMPLATE_FIXTURES:?fixture identity is required} != true ]]; then args+=(--strict); fi
+for evidence in engine-rollout-evidence.json next-engine-rollout-evidence.json; do
+  if [[ -L $evidence || ( -e $evidence && ! -f $evidence ) ]]; then
+    echo "$evidence must be a regular file, not a symlink or directory" >&2
+    exit 1
+  fi
+done
 if [[ -f engine-rollout-evidence.json ]]; then args+=(--rollout-evidence "$PWD/engine-rollout-evidence.json"); fi
 if [[ -f next-engine-rollout-evidence.json ]] || { [[ "$BASE_SHA" != "$NO_PRIOR_STATE" ]] && git cat-file -e "$BASE_SHA:next-engine-rollout-evidence.json" 2>/dev/null; }; then
   if ! python3 -I "$validator" --help | grep -q -- --next-engine-rollout-evidence; then
@@ -58,10 +73,12 @@ if ./scripts/init.sh --organization test-company --project test-app "${image_arg
 fi
 grep -F 'the following arguments are required: --engine-ref' "$temporary_directory/missing-engine-errors"
 test ! -e "$temporary_directory/missing-engine.json"
-if ./scripts/init.sh --organization test-company --project test-app --registry BAD --engine-ref "$engine_ref" "${image_args[@]}" --output "$temporary_directory/invalid.json"; then
+if ./scripts/init.sh --organization test-company --project test-app --registry ghcr.io --engine-ref "$engine_ref" "${image_args[@]}" \
+    --output "$temporary_directory/invalid.json" 2>"$temporary_directory/registry-errors"; then
   echo 'initializer accepted an invalid registry' >&2
   exit 1
 fi
+grep -F '$.organization.registry: must be a registry namespace' "$temporary_directory/registry-errors"
 test ! -e "$temporary_directory/invalid.json"
 ./scripts/init.sh --organization test-company --project test-app --engine-ref "$engine_ref" "${image_args[@]}" --output "$temporary_directory/fleet.json"
 test "$(stat -c '%a' "$temporary_directory/fleet.json")" = 644

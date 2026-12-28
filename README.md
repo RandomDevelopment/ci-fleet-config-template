@@ -42,7 +42,7 @@ Before starting, prepare:
 1. Copy the reviewed template into your private repository and initialize one
    project and controller. Replace the organization, project, controller,
    location and image placeholders. Add `--runner-group` with the exact name
-   of the group you created. If the repository name differs from the project
+   of the non-default group you created. If the repository name differs from the project
    slug, add `--repository` with the actual full repository name. Choose
    capacity that fits the target.
 
@@ -64,6 +64,7 @@ Before starting, prepare:
    Run `./scripts/init.sh --help` for other options. Only the byte-for-byte
    original `fleet.json` at the repository root can be replaced automatically.
    Review any other existing output before using `--force` to replace it.
+   Use a regular file. The initializer rejects symlinks even with `--force`.
 
 2. Review the logical mappings in `fleet.json`. Keep the
    `engine-rollout-evidence.json` controller map empty for the first install
@@ -122,6 +123,10 @@ containing the full reviewed commit. Use that checkout as `--config-repo`
 and the commit as `--config-ref`. The selected controller pool must match the
 requested organization, runner group and project allowlist. See the [pinned setup guide](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/GITHUB-APP-SETUP.md#bootstrap-on-the-target-host)
 for the App and callback setup.
+
+Use a dedicated runner group. Both validation and GitHub App bootstrap
+reject `default`. List each repository once regardless of case, with a
+unique numeric ID.
 
 Immediately before authorizing live bootstrap, the owner checks each
 `--allow-repository` pair against GitHub and confirms the matching job queue
@@ -185,7 +190,8 @@ keys, host addresses, VM and storage details, and rendered runtime files
 outside Git. Use [protected credential storage](SECURITY.md) and establish
 deployment approval separately.
 
-The only address exception is reviewed Docker allocation policy in
+Use a registry name in both `organization.registry` and project image paths.
+The validator rejects IP literals there. The only address exception is reviewed Docker allocation policy in
 `default_address_pools[].base` and `default_bridge_cidr`, after engine support
 has been staged. The [Docker policy guide](docs/UPDATING.md#optional-docker-network-and-storage-policy)
 covers optional policy and why documentation CIDRs must stay in review fixtures.

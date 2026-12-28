@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -53,6 +54,27 @@ def fail(message: str) -> None:
     raise SystemExit(f"ERROR: {message}")
 
 
+def publish(temporary: Path, output: Path, force: bool) -> None:
+    if output.is_symlink():
+        fail(f"{output} must not be a symlink")
+    if force:
+        os.replace(temporary, output)
+        return
+    try:
+        os.link(temporary, output)
+        return
+    except FileExistsError:
+        if output == ROOT / "fleet.json" and output.is_file():
+            # Serialize writers that both saw the original public example.
+            with output.open("rb") as example:
+                fcntl.flock(example, fcntl.LOCK_EX)
+                if (os.path.samestat(os.fstat(example.fileno()), output.lstat())
+                        and hashlib.sha256(example.read()).hexdigest() == EXAMPLE_SHA256):
+                    os.replace(temporary, output)
+                    return
+        fail(f"{output} already exists; pass --force only if replacement is intentional")
+
+
 def main() -> int:
     args = parse_args()
     if not ORG_SLUG.fullmatch(args.organization):
@@ -90,10 +112,7 @@ def main() -> int:
 
     repository = args.repository or f"{args.organization}/{args.project}"
     registry = (args.registry or f"ghcr.io/{args.organization}").rstrip("/")
-    output = args.output.resolve()
-    if output.exists() and not args.force:
-        if output != ROOT / "fleet.json" or hashlib.sha256(output.read_bytes()).hexdigest() != EXAMPLE_SHA256:
-            fail(f"{output} already exists; pass --force only if replacement is intentional")
+    output = args.output.parent.resolve() / args.output.name
 
     config = {
         "$schema": str((ROOT / "fleet.schema.json").resolve()) if output.parent != ROOT else "./fleet.schema.json",
@@ -189,7 +208,7 @@ def main() -> int:
             check=True,
         )
         os.chmod(temporary, 0o644)
-        os.replace(temporary, output)
+        publish(temporary, output, args.force)
     finally:
         temporary.unlink(missing_ok=True)
     print(f"Initialized {output}")

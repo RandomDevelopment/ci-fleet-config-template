@@ -13,19 +13,16 @@ class ExecutorBindingTests(unittest.TestCase):
     def test_complete_executor_admission_precedes_git_and_output_creation(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for failure in ("missing", "unsafe", "wrong-revision", "host-refusal"):
+            for failure in ("load_executor", "require_worker"):
                 with self.subTest(failure=failure):
                     args = argparse.Namespace(repository=root, policy_repository=root, output=root / failure)
-                    executor = Mock()
-                    error = RuntimeError(failure)
-                    if failure == "host-refusal":
-                        executor.require_worker.side_effect = error
                     with patch.object(local, "require_worker"), \
                             patch.object(local, "require_execution_host"), \
-                            patch.object(local, "load_executor", return_value=executor,
-                                         side_effect=error if failure != "host-refusal" else None), \
+                            patch.object(local, "load_executor") as load, \
                             patch.object(local, "output_directory", return_value=args.output) as discovery, \
                             patch.object(local, "git") as git:
+                        admission = load if failure == "load_executor" else load.return_value.require_worker
+                        admission.side_effect = RuntimeError(failure)
                         with self.assertRaisesRegex(RuntimeError, failure):
                             local.execute(args)
                     discovery.assert_not_called()

@@ -50,10 +50,13 @@ class WorkflowEventTests(unittest.TestCase):
                     "EVENT_NAME": "push", "PR_TITLE": "ci: unused push title"}
 
     def execute(self):
+        capture = Path(self.env["CAPTURE"])
+        capture.unlink(missing_ok=True)
         process = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.shell],
                                  cwd=self.source, env=self.env, capture_output=True, text=True)
         self.assertFalse(Path(self.env["GIT_CALLED"]).exists(), "workflow queried Git instead of preserving the event boundary")
-        arguments = json.loads(Path(self.env["CAPTURE"]).read_text())
+        self.assertTrue(capture.is_file(), process.stderr)
+        arguments = json.loads(capture.read_text())
         self.assertEqual(arguments[:2], ["-I", str(self.root / ".ci-fleet-suite/scripts/local_validate.py")])
         return process, arguments
 
@@ -88,13 +91,21 @@ class WorkflowEventTests(unittest.TestCase):
                          "${{ github.event.pull_request.number || github.ref }}")
 
     def test_suite_is_checked_out_from_a_fixed_independently_pinned_repository(self) -> None:
-        step = self.workflow.split("      - name: Check out trusted suite\n", 1)[1].split("      - name: ", 1)[0]
-        self.assertIn("repository: RandomDevelopment/ci-fleet-config-template\n", step)
-        self.assertIn("ref: ${{ vars.CI_FLEET_SUITE_REVISION }}\n", step)
-        self.assertIn("path: .ci-fleet-suite\n", step)
-        self.assertIn("fetch-depth: 1\n", step)
-        self.assertIn("persist-credentials: false\n", step)
+        for name, repository, ref, path in (
+            ("suite", "ci-fleet-config-template", "${{ vars.CI_FLEET_SUITE_REVISION }}", ".ci-fleet-suite"),
+            ("engine", "ci-fleet", "${{ vars.CI_FLEET_VALIDATOR_REVISION }}", ".ci-fleet-validator"),
+            ("executor", "ci-fleet", "c51844cf05f7a9f647322f4b7cbbb6379f40ad5d", ".ci-fleet-executor"),
+        ):
+            with self.subTest(name=name):
+                step = self.workflow.split(f"      - name: Check out trusted {name}\n", 1)[1].split("      - name: ", 1)[0]
+                self.assertRegex(step, r"uses: actions/checkout@[0-9a-f]{40}\b")
+                self.assertIn(f"repository: RandomDevelopment/{repository}\n", step)
+                self.assertIn(f"ref: {ref}\n", step)
+                self.assertIn(f"path: {path}\n", step)
+                self.assertIn("fetch-depth: 1\n", step)
+                self.assertIn("persist-credentials: false\n", step)
         source = self.workflow.split("      - name: Check out exact source\n", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}\n", source)
         self.assertIn("path: candidate\n", source)
         self.assertIn("persist-credentials: false\n", source)
         self.assertLess(self.workflow.index("      - name: Require independently pinned validator\n"),
@@ -189,7 +200,8 @@ class WorkflowEventTests(unittest.TestCase):
                 self.assertEqual(process.returncode, 0, process.stderr)
                 calls = log.read_text().splitlines()
                 self.assertEqual(calls[:-1], [] if present else ["apt-get update", "apt-get install -y shellcheck"])
-                self.assertTrue(calls[-1].endswith(" --prepare --disposable-host"))
+                self.assertEqual(calls[-1], f"python3 -I {self.root}/.ci-fleet-executor/scripts/local_validation_executor.py "
+                                 "--prepare --disposable-host")
 
     def test_candidate_entry_point_cannot_replace_the_trusted_driver(self) -> None:
         candidate = self.source / "scripts/local_validate.py"
@@ -300,6 +312,7 @@ class WorkflowEventTests(unittest.TestCase):
                 self.assertEqual(arguments[arguments.index("--main") + 1], self.env["SOURCE"])
 
     def test_validator_failure_is_not_masked(self) -> None:
+        self.assertNotIn("continue-on-error", self.workflow)
         self.env.update(EVENT_NAME="pull_request", PR_TITLE="invalid title", VALIDATOR_EXIT="29")
         process, arguments = self.execute()
         self.assertEqual(process.returncode, 29)

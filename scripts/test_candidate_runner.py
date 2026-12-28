@@ -160,18 +160,13 @@ class CandidateRunnerTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.repository = self.root / "candidate"
         self.trusted = self.root / "trusted"
-        for repository in (self.repository, self.trusted):
-            for relative in IMPLEMENTATIONS:
+        for repository, value in ((self.repository, "candidate dependency"), (self.trusted, "trusted stub")):
+            for relative in (*IMPLEMENTATIONS, *UPSTREAM_INPUTS):
                 path = repository / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("# unused fixture program\n")
-            for relative in UPSTREAM_INPUTS:
-                path = repository / relative
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("reviewed fixture documentation\n")
+                path.write_text("# unused fixture\n")
             shutil.copy2(RUNNER, repository / "scripts/run_candidate_tests.py")
-            (repository / "scripts/update_template.py").write_text('def candidate_value():\n    return "candidate dependency"\n')
-        (self.trusted / "scripts/update_template.py").write_text('def candidate_value(): return "trusted stub"\n')
+            (repository / "scripts/update_template.py").write_text(f"def candidate_value(): return {value!r}\n")
         (self.trusted / "fleet.json").write_text('"trusted fictional configuration"\n')
         (self.repository / "fleet.json").write_text('"adopter configuration must not replace fixtures"\n')
         (self.trusted / ".github/workflows").mkdir(parents=True)
@@ -368,10 +363,34 @@ class HarnessProgramTests(unittest.TestCase):
         self.assertNotIn("skipped", result.stdout.lower())
 
     def test_candidate_import_cannot_exit_successfully_before_tests(self) -> None:
+        corpus = "import update_template\n" + self.policy_fixture(probes=())
+        result = self.run_module("test_template_updater", corpus)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Ran 1 test", result.stdout)
         (self.repository / "scripts/update_template.py").write_text("raise SystemExit(0)\n")
-        result = self.run_module("test_template_updater", "import update_template\n")
+        result = self.run_module("test_template_updater", corpus)
         self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn("candidate test execution failed", result.stdout)
+        self.assertIn("candidate test execution failed: SystemExit(0)", result.stdout)
+
+    def test_public_inputs_and_extra_workflows_come_from_their_own_repositories(self):
+        extra = self.repository / ".github/workflows/extra.yml"
+        extra.parent.mkdir(parents=True)
+        extra.write_text("uses: fictional/action@main\n")
+        for relative in ("examples/docker-network-policy.json", "THIRD_PARTY_NOTICES.md"):
+            (self.repository / relative).write_text("candidate")
+        for derived in (True, False):
+            expected = "# unused fixture\n" if derived else "candidate"
+            result = self.run_module("test_template_updater", f'''
+                from pathlib import Path
+                import unittest
+                class Inputs(unittest.TestCase):
+                    def test_source(self):
+                        self.assertTrue((CANDIDATE_ROOT / ".github/workflows/extra.yml").is_file())
+                        self.assertFalse(Path(".github/workflows/extra.yml").exists())
+                        for relative in ("examples/docker-network-policy.json", "THIRD_PARTY_NOTICES.md"):
+                            self.assertEqual(Path(relative).read_text(), {expected!r})
+            ''', derived=derived)
+            self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_fictional_configuration_is_preserved_and_workflow_absence_is_actual(self) -> None:
         result = self.run_module("test_template_updater", '''

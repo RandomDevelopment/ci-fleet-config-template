@@ -244,14 +244,14 @@ def execute(args: argparse.Namespace) -> int:
                                                 env=git_environment())
             if committed != path.read_bytes():
                 raise ValueError("commit the reviewed validation component before running it: " + path.name)
-        source_identities = list(dict.fromkeys((args.source, report["reviewed_head"], args.main)))
-        if not report["prior_state_absent"]:
-            source_identities.append(args.base)
+        heads = list(dict.fromkeys((args.source, report["reviewed_head"])))
+        context = [args.main] if report["prior_state_absent"] else [args.main, args.base]
+        source_identities = list(dict.fromkeys(heads + context))
         for revision in source_identities:
             require_commit(repository, revision)
         require_commit(policy_repository, args.policy)
         if not report["prior_state_absent"]:
-            for head in set((args.source, report["reviewed_head"])):
+            for head in heads:
                 subprocess.run(["git", "-C", str(repository), "merge-base", "--is-ancestor", args.base, head],
                                env=git_environment(), check=True)
         report["tree"] = git(repository, "rev-parse", args.source + "^{tree}")
@@ -290,7 +290,6 @@ def execute(args: argparse.Namespace) -> int:
                          trusted_template / "scripts/validate.py", trusted_template / "fleet.schema.json"):
                 if not path.is_file():
                     raise ValueError("pinned engine is missing required validator files")
-            heads = list(dict.fromkeys((args.source, report["reviewed_head"])))
             ranges = []
             commits = []
             for head in heads:
@@ -359,8 +358,16 @@ def execute(args: argparse.Namespace) -> int:
                         verify_checkout(target, expected)
                     if name != "harness":
                         executor.prepare_stage([source, home, fixtures], [policy, suite])
-                    stage_trees = [(target, checkout_manifest(target)) for _, _, target in seeds]
-                    with (output / entry["log"]).open("wb") as log:
+                    with (output / entry["log"]).open("w+b") as log:
+                        # Command labels can contain arbitrary PR titles. Scan only process output.
+                        outputs = []
+
+                        def append_output(path):
+                            start = log.tell()
+                            with path.open("rb") as stream:
+                                shutil.copyfileobj(stream, log)
+                            outputs.append((start, log.tell() - start))
+
                         for command in plans[name]:
                             label = "Paired driver command: " if name in paired_logs else "$ "
                             log.write((label + json.dumps(command) + "\n").encode())
@@ -375,21 +382,20 @@ def execute(args: argparse.Namespace) -> int:
                                 for child_command, child_log in paired_logs.get(name, []):
                                     log.write(("$ " + json.dumps(child_command) + "\n").encode())
                                     if child_log.exists():
-                                        with child_log.open("rb") as child_output:
-                                            shutil.copyfileobj(child_output, log)
+                                        append_output(child_log)
                                     else:
                                         log.write(b"Missing paired child output.\n")
                                 if name in paired_logs:
                                     log.write(b"Paired driver diagnostics:\n")
                                 if command_log.exists():
-                                    with command_log.open("rb") as command_output:
-                                        shutil.copyfileobj(command_output, log)
+                                    append_output(command_log)
                                     command_log.unlink()
-                    for target, expected in stage_trees:
-                        verify_checkout(target, expected, allow_generated=True)
-                    for seed, expected, _ in seeds:
-                        verify_checkout(seed, expected)
-                    check_log((output / entry["log"]).read_bytes())
+                        for seed, expected, target in seeds:
+                            verify_checkout(target, expected, allow_generated=True)
+                            verify_checkout(seed, expected)
+                        for start, length in outputs:
+                            log.seek(start)
+                            check_log(log.read(length))
                     entry["status"] = "passed"
                 except (Exception, KeyboardInterrupt):
                     entry["status"] = "failed"

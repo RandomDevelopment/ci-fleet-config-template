@@ -128,17 +128,28 @@ class LocalValidationTests(unittest.TestCase):
         return code, json.loads((self.args.output / "result.json").read_text()), commands
 
     def test_full_report_binds_identities_and_independent_policy(self) -> None:
-        code, result, commands = self.execute()
+        self.git("commit", "--allow-empty", "-qm", "test: main context")
+        self.args.main = self.git("rev-parse", "HEAD")
+        self.git("commit", "--allow-empty", "-qm", "test: independent policy")
+        self.args.policy = self.git("rev-parse", "HEAD")
+        (self.repository / "suite-marker").touch()
+        self.git("add", "suite-marker")
+        self.git("commit", "-qm", "test: independent suite")
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "fictional", "GITHUB_EVENT_PATH": "/fictional/event"}):
+            code, result, commands = self.execute()
         self.assertEqual(code, 0, result)
         self.assertEqual(result["source"], self.source)
         self.assertEqual(result["reviewed_head"], self.source)
         self.assertEqual(result["base"], self.base)
-        self.assertEqual(result["tree"], self.git("rev-parse", "HEAD^{tree}"))
-        self.assertEqual(result["suite_revision"], self.source)
+        for key in ("main", "policy", "pr_title"):
+            self.assertEqual(result[key], getattr(self.args, key), key)
+        self.assertEqual(result["repository"], self.args.repository_name)
+        self.assertEqual(result["tree"], self.git("rev-parse", self.source + "^{tree}"))
+        self.assertEqual(result["suite_revision"], self.git("rev-parse", "HEAD"))
+        self.assertEqual(result["suite_tree"], self.git("rev-parse", "HEAD^{tree}"))
+        self.assertEqual(result["executor_revision"], local.EXECUTOR_REVISION)
+        self.assertFalse(result["prior_state_absent"])
         self.assertEqual(result["expected_skips"], [])
-        self.assertEqual(len(local.CHECKS), 11)
-        self.assertEqual(len(local.CHECKS), len(set(local.CHECKS)))
-        self.assertEqual([check["name"] for check in result["results"]], list(local.CHECKS))
         combined = ""
         for check in result["results"]:
             self.assertEqual(check["status"], "passed")
@@ -149,11 +160,10 @@ class LocalValidationTests(unittest.TestCase):
             combined += log.decode()
         for number in range(1, len(commands) + 1):
             self.assertEqual(combined.count(f"fixture executed {number}\n"), 1)
-        commits = [command for command, _, _ in commands if len(command) > 2 and command[2].endswith("/validate_commits.py")]
-        self.assertTrue(commits)
-        self.assertTrue(all(command[1] == "-I" for command in commits))
+        self.assertTrue(commands)
+        history = [c for c, _, _ in commands if "--head" in c or "--commit-range" in c]
+        self.assertEqual([c[:2] for c in history], [["python3", "-I"]] * 2)
         self.assertTrue(all("GITHUB_TOKEN" not in env and "GITHUB_EVENT_PATH" not in env for _, _, env in commands))
-        self.assertTrue(any("/policy/scripts/scan_committed_secrets.py" in " ".join(c) for c, _, _ in commands))
         self.assertFalse(any(cwd.exists() for _, cwd, _ in commands))
 
     def test_fixed_suite_owns_upstream_and_derived_regression_plans(self) -> None:
@@ -163,6 +173,8 @@ class LocalValidationTests(unittest.TestCase):
             with self.subTest(upstream=upstream):
                 code, report, commands = self.execute()
                 self.assertEqual(code, 0, report)
+                compatibility, = [c for c, _, _ in commands if "--standalone-root" in c]
+                self.assertEqual("--derived" in compatibility, not upstream)
                 nested = []
                 mapped = []
                 for command, _, _ in commands:
@@ -418,8 +430,12 @@ print("public leader", flush=True)
         with patch.object(local.shutil, "copytree", tamper):
             code, report, commands = self.execute()
         self.assertEqual(code, 1, report)
+        self.assertIn("checkout changed:", report["error"])
+        self.assertIn("scripts/local_validate.py", report["error"])
         self.assertEqual(commands, [])
         self.assertEqual(report["results"][0]["status"], "failed")
+        self.assertNotIn("sha256", report["results"][0])
+        self.assertFalse((self.args.output / report["results"][0]["log"]).exists())
         self.assertTrue(all(entry["status"] == "incomplete" for entry in report["results"][1:]))
 
     def test_failed_stage_leaves_remaining_coverage_incomplete(self) -> None:
@@ -536,16 +552,11 @@ print("public leader", flush=True)
             local.verify_checkout(target, manifest)
 
     def test_stage_commands_receive_only_the_protected_git_environment(self) -> None:
-        def inspect(command, env, log):
+        code, report, commands = self.execute()
+        self.assertEqual(code, 0, report)
+        self.assertTrue(commands)
+        for _, _, env in commands:
             self.assertEqual({key: value for key, value in env.items() if key.startswith("GIT_")}, GIT_PROTECTION)
-            raise RuntimeError("stop after checking protected stage environment")
-
-        with patch.object(local, "__file__", str(self.repository / "scripts/local_validate.py")), \
-                patch.object(local, "require_execution_host"):
-            code, report, commands = self.execute(inspect)
-        self.assertEqual(code, 1, report)
-        self.assertEqual(report["error"], "stop after checking protected stage environment")
-        self.assertEqual(len(commands), 1)
 
     def test_installed_role_markers_and_dangling_symlinks_reject(self) -> None:
         for marker in HOST_MARKERS:
@@ -784,6 +795,12 @@ print("public leader", flush=True)
 
                 code, result, commands = self.execute(tamper)
                 self.assertEqual(code, 1, result)
+                path = {"index": ".git/index", "git-config": ".git/config", "git-cache": ".git/__pycache__",
+                        "cache": "scripts/__pycache__", "cache-symlink": "scripts/__pycache__/fixture.pyc"}.get(
+                            kind, "scripts/local_validate.py")
+                self.assertIn("checkout changed:", result["error"])
+                self.assertIn(f"/{checkout}", result["error"])
+                self.assertIn(path, result["error"])
                 self.assertEqual(result["results"][0]["status"], "failed", result)
                 self.assertTrue(all(check["status"] == "incomplete" for check in result["results"][1:]), result)
                 self.assertEqual(len(commands), 1)
@@ -883,6 +900,7 @@ print("public leader", flush=True)
         self.git("commit", "-qm", "test: changed caller fixture")
         code, result, commands = self.execute()
         self.assertEqual(code, 1, result)
+        self.assertEqual(result["error"], "commit the reviewed validation component before running it: local_validate.py")
         self.assertEqual(commands, [])
         self.assertTrue(all(check["status"] == "incomplete" for check in result["results"]), result)
 
@@ -910,10 +928,15 @@ print("public leader", flush=True)
                       self.repository, {"PATH": "/usr/bin:/bin"}, log, 5)
         self.assertEqual(log.read_text(), "shared executor used\n")
 
-    def test_skip_word_in_valid_title_does_not_invalidate_log(self) -> None:
-        local.check_log(b'$ ["--pr-title", "ci: skip optional hosted execution"]\nOK\n')
-        with self.assertRaises(RuntimeError):
-            local.check_log(b'SKIP missing tool\n')
+    def test_skip_count_in_valid_title_is_logged_without_failing_validation(self) -> None:
+        self.args.pr_title = "ci: document skipped=1"
+        code, result, commands = self.execute()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["pr_title"], self.args.pr_title)
+        title, = [command for command, _, _ in commands if "--pr-title" in command]
+        self.assertEqual(title[:2], ["python3", "-I"])
+        self.assertEqual(title[-2:], ["--pr-title", self.args.pr_title])
+        self.assertIn("$ " + json.dumps(title), (self.args.output / "commits.log").read_text())
 
     def test_unexpected_skip_fails_instead_of_claiming_full_coverage(self) -> None:
         def skip(command, env, log):
@@ -922,6 +945,20 @@ print("public leader", flush=True)
         code, result, _ = self.execute(skip)
         self.assertEqual(code, 1)
         self.assertIn("unexpected skipped", result["error"])
+
+    def test_paired_output_skip_still_records_both_children_and_driver(self) -> None:
+        def skip(command, env, log):
+            if local.PAIRED_CHECKS_PROGRAM in command:
+                public, candidate = json.loads(command[-1])
+                Path(public[1]).write_bytes(b"SKIP missing tool\n")
+                Path(candidate[1]).write_bytes(b"candidate completed\n")
+
+        code, result, _ = self.execute(skip)
+        self.assertEqual(code, 1, result)
+        self.assertIn("unexpected skipped", result["error"])
+        log = (self.args.output / "policy.log").read_bytes()
+        for output in (b"SKIP missing tool", b"candidate completed", b"Paired driver diagnostics:\nfixture executed"):
+            self.assertIn(output, log)
 
     def test_wrong_integrated_tree_and_missing_identities_fail(self) -> None:
         self.args.reviewed_head = self.base
@@ -1002,7 +1039,7 @@ print("public leader", flush=True)
         commits = [self.source, intermediate, reviewed]
         commands = local.history_commands(self.repository, policy, suite, ranges, commits)
         self.assertEqual([c[-2:] for c in commands], [["--commit-range", revision] for revision in ranges])
-        self.assertTrue(all(c[2] == str(scanner) for c in commands))
+        self.assertTrue(all(c[:3] == ["python3", "-I", str(scanner)] for c in commands))
         clean, removed = (subprocess.run(c, capture_output=True, text=True) for c in commands)
         self.assertEqual(clean.returncode, 0, clean.stderr)
         self.assertEqual(removed.returncode, 1, removed.stderr)
@@ -1012,7 +1049,7 @@ print("public leader", flush=True)
         commands = local.history_commands(self.repository, policy, suite, ranges, commits)
         self.assertEqual([c[-2:] for c in commands], [["--commit", commit] for commit in commits])
         for command in commands:
-            self.assertEqual(command[2], str(scanner))
+            self.assertEqual(command[:3], ["python3", "-I", str(scanner)])
             self.assertEqual(subprocess.run(command).returncode, int(command[-1] == intermediate))
 
     def test_zero_base_scans_removed_secret_and_all_commit_policy(self) -> None:
@@ -1041,12 +1078,9 @@ print("public leader", flush=True)
         self.assertEqual(result["base"], local.NO_PRIOR_STATE)
         self.assertEqual(result["scanned_commits"], expected)
         self.assertIn(removed, result["scanned_commits"])
-        checked = [command[command.index("--head") + 1] for command, _, _ in commands
-                   if "validate_commits.py" in " ".join(command)]
-        self.assertEqual(checked, expected)
-        for command, _, _ in commands:
-            if "validate_commits.py" in " ".join(command):
-                self.assertEqual(command[command.index("--base") + 1], "")
+        validators = [c for c, _, _ in commands if len(c) > 2 and c[2].endswith("/validate_commits.py")]
+        self.assertEqual([c[-4:] for c in validators], [["--base", "", "--head", head] for head in expected])
+        self.assertTrue(all(c[:2] == ["python3", "-I"] for c in validators))
         self.assertEqual(result["results"][0]["status"], "passed")
         self.assertEqual(result["results"][1]["status"], "failed")
         self.assertEqual([c[-1] for c, _, _ in commands if "--commit-range" in c], [self.args.source])
@@ -1105,11 +1139,11 @@ print("public leader", flush=True)
     def test_trusted_python_does_not_import_candidate_subprocess(self) -> None:
         (self.repository / "subprocess.py").write_text("raise RuntimeError('candidate import executed')\n")
         validator = self.root / "trusted.py"
-        validator.write_text("import subprocess; print(subprocess.__file__)\n")
+        validator.write_text("import subprocess, sys; print(sys.flags.isolated, subprocess.__file__)\n")
         log_path = self.root / "isolation.log"
         local.run(["python3", "-I", str(validator)], self.repository,
-                  {"PATH": "/usr/bin:/bin"}, log_path, 5)
-        self.assertNotIn("candidate import executed", log_path.read_text())
+                  {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(self.repository)}, log_path, 5)
+        self.assertRegex(log_path.read_text(), r"^1 .+/subprocess\.py\n$")
 
     def descendant_command(self, *, graceful=False, status=0):
         ready = self.root / ("descendant-ready-" + str(time.monotonic_ns()))
@@ -1142,11 +1176,14 @@ print("public leader", flush=True)
         for pid in map(int, ready.read_text().split()):
             self.assertFalse(Path(f"/proc/{pid}").exists(), "a child was not reaped before the system manager returned")
 
-    def test_missing_proc_fails_before_starting_a_command(self) -> None:
-        with patch.object(local.Path, "is_file", return_value=False), \
+    def test_missing_cgroup_v2_fails_before_starting_a_command(self) -> None:
+        controllers = Path("/sys/fs/cgroup/cgroup.controllers")
+        is_file = Path.is_file
+        log = self.root / "missing-cgroup.log"
+        with patch.object(local.Path, "is_file", lambda path: path != controllers and is_file(path)), \
                 patch.object(local.subprocess, "Popen") as popen:
-            with self.assertRaises(RuntimeError):
-                local.run([sys.executable, "-c", "pass"], self.root, {}, self.root / "missing-proc.log", 5)
+            with self.assertRaisesRegex(RuntimeError, "cgroup v2"):
+                local.run([sys.executable, "-c", "pass"], self.root, {}, log, 5)
             popen.assert_not_called()
             with patch.object(local, "require_execution_host") as host, \
                     patch.object(local.Path, "resolve") as resolve, \
@@ -1154,7 +1191,7 @@ print("public leader", flush=True)
                     patch.object(local, "git") as git, \
                     patch.object(local.subprocess, "check_output") as tools, \
                     patch.object(local, "run") as run:
-                with self.assertRaisesRegex(RuntimeError, "system systemd manager"):
+                with self.assertRaisesRegex(RuntimeError, "cgroup v2"):
                     local.execute(self.args)
                 host.assert_not_called()
                 resolve.assert_not_called()
@@ -1163,7 +1200,7 @@ print("public leader", flush=True)
                 tools.assert_not_called()
                 run.assert_not_called()
         self.assertFalse(self.args.output.exists())
-        self.assertFalse((self.root / "missing-proc.log").exists())
+        self.assertFalse(log.exists())
 
     def test_main_reports_preflight_errors_without_allocating_results(self) -> None:
         arguments = [str(local.__file__), "--repository", str(self.repository),
@@ -1212,13 +1249,17 @@ print("public leader", flush=True)
                 ready.unlink()
 
     def test_actions_states_do_not_change_local_plan(self) -> None:
+        plans = []
         for flag in (None, "true", "false"):
             self.args.output = self.root / ("result-" + str(flag))
             variables = {"CI_FLEET_HOSTED_VALIDATION": flag} if flag else {}
             with patch.dict(os.environ, variables, clear=True):
-                code, report, _ = self.execute()
+                code, report, commands = self.execute()
             self.assertEqual(code, 0, report)
             self.assertEqual([r["name"] for r in report["results"]], list(local.CHECKS))
+            self.assertTrue(commands)
+            plans.append([[arg.replace(str(cwd.parent), "<work>") for arg in command] for command, cwd, _ in commands])
+        self.assertEqual(plans[1:], [plans[0], plans[0]])
         self.assertFalse((self.repository / ".github/workflows/validate.yml").exists())
 
     def test_missing_tool_keeps_all_checks_incomplete(self) -> None:
@@ -1235,13 +1276,53 @@ print("public leader", flush=True)
         self.assertTrue(all(r["status"] == "incomplete" for r in result["results"]))
 
     def test_trusted_checks_precede_candidate_initializer(self) -> None:
-        self.assertLess(local.CHECKS.index("engine-policy"), local.CHECKS.index("initializer"))
-        self.assertLess(local.CHECKS.index("configuration"), local.CHECKS.index("initializer"))
-        self.assertLess(local.CHECKS.index("core-compatibility"), local.CHECKS.index("initializer"))
-        _, _, commands = self.execute()
-        adapters = [env for c, _, env in commands if "validate-local-configuration.sh" in " ".join(c)]
-        self.assertEqual([env["CI_FLEET_CONFIG_ONLY"] for env in adapters], ["true", "true", "false"])
-        self.assertEqual([env["CI_FLEET_INITIALIZER_ONLY"] for env in adapters], ["false", "false", "true"])
+        self.args.repository_name = "RandomDevelopment/ci-fleet-config-template"
+        self.args.main = self.base
+        with patch.object(local, "clone", wraps=local.clone) as clone:
+            code, report, commands = self.execute()
+        self.assertEqual(code, 0, report)
+        self.assertEqual(clone.call_args_list[0].args[-1], [self.source, self.base])
+        root = commands[0][1].parent
+        source, policy, suite = (root / name for name in ("source", "policy", "suite"))
+        adapter = ["bash", str(suite / "scripts/validate-local-configuration.sh")]
+
+        def test_command(module):
+            flags = ["-W", "error::ResourceWarning"] if module == "test_executor_binding" else []
+            return ["python3", "-I", *flags, str(suite / "scripts/run_candidate_tests.py"),
+                    "--repository", str(source), "--test", module]
+
+        stages = {
+            "commits": [["python3", "-I", str(policy / "scripts/validate_commits.py"),
+                         "--base", self.base, "--head", self.source]],
+            "history-secrets": [["python3", "-I", str(policy / "scripts/scan_committed_secrets.py"),
+                                 "--repository", str(source), "--commit-range", self.base + ".." + self.source]],
+            "syntax": [["bash", "-ec"], ["shellcheck"], ["python3", "-I", "-m", "py_compile"]],
+            "engine-policy": [adapter],
+            "configuration": [adapter],
+            "core-compatibility": [["python3", str(suite / "scripts/test_core_compatibility.py"),
+                                    "--standalone-root", str(source)]],
+            "initializer": [adapter],
+            "policy": [test_command("test_policy")],
+            "updater": [test_command("test_template_updater")],
+            "release-update": [test_command("test_release_update")],
+            "harness": [test_command(name) for name in ("test_local_validation", "test_executor_binding",
+                                                      "test_candidate_runner", "test_workflow_events")],
+        }
+        self.assertEqual([entry["name"] for entry in report["results"]], list(stages))
+        expected = [(stage, cmd) for stage, plan in stages.items() for cmd in plan]
+        for number, ((stage, cmd), (command, cwd, env)) in enumerate(zip(expected, commands, strict=True), 1):
+            with self.subTest(stage=stage, number=number):
+                self.assertIn(f"fixture executed {number}\n", (self.args.output / (stage + ".log")).read_text())
+                self.assertEqual(command[:len(cmd)] if stage == "syntax" else command, cmd)
+                self.assertEqual(cwd, source)
+                self.assertEqual(env["CI_FLEET_STAGE_USER"], "root" if stage == "harness" else "ci-fleet-validation")
+                self.assertEqual(env["CI_FLEET_VALIDATION_ROOT"], str(source))
+                self.assertEqual(env["CI_FLEET_VALIDATION_BASE"], self.base)
+                validator = policy / "templates/config-repository" if stage == "engine-policy" else suite
+                self.assertEqual(env["CI_FLEET_VALIDATOR_ROOT"], str(validator))
+                self.assertEqual(env["CI_FLEET_STATIC_ENGINE_POLICY"], str(stage == "engine-policy").lower())
+                self.assertEqual(env["CI_FLEET_CONFIG_ONLY"], str(stage in {"engine-policy", "configuration"}).lower())
+                self.assertEqual(env["CI_FLEET_INITIALIZER_ONLY"], str(stage == "initializer").lower())
 
     def test_workflow_requires_opt_in_and_calls_same_suite(self) -> None:
         workflow_path = Path(__file__).resolve().parents[1] / ".github/workflows/validate.yml"

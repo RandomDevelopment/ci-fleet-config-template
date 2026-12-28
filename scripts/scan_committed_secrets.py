@@ -69,8 +69,18 @@ def main() -> int:
     if args.commit_range is not None and not re.fullmatch(r"[0-9a-f]{40}(?:\.\.[0-9a-f]{40})?", args.commit_range):
         print("--commit-range must be a full lowercase head SHA or two full SHAs separated by ..", file=sys.stderr)
         return 2
+    if args.commit or args.commit_range:
+        for revision in (args.commit or args.commit_range).split(".."):
+            resolved = subprocess.run([*git, "rev-parse", "--verify", "--quiet", revision + "^{commit}"],
+                                      env=env, capture_output=True, text=True)
+            if resolved.returncode or resolved.stdout.strip() != revision:
+                print("--commit and --commit-range require commit objects", file=sys.stderr)
+                return 2
     commits: list[str | None] = [args.commit]
     if args.commit_range:
+        if subprocess.check_output([*git, "rev-parse", "--is-shallow-repository"], env=env).strip() != b"false":
+            print("--commit-range cannot scan shallow history", file=sys.stderr)
+            return 2
         commits = subprocess.check_output([*git, "rev-list", "--reverse", args.commit_range], env=env, text=True).splitlines()
         selected_head = args.commit_range.rsplit("..", 1)[-1]
         if selected_head not in commits:

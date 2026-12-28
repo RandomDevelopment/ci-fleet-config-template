@@ -87,6 +87,14 @@ check alone is incomplete acceptance.
 
 ## Upgrade an image-free adopter
 
+Check storage retention **before importing** the stronger policy. If you
+need a new manager pin, remove retention under the old policy at the same
+engine revision and verify convergence first. Manager staging permits only
+pin changes, and retention must already be absent for a pin change. If you
+already imported the stronger policy, stop and review recovery against the
+last accepted revision. A capable manager already at the target pin can
+introduce images at that pin without a manager change.
+
 This is a semantic migration within schema v3. The updater requires manual
 handling when managed-image requirements or identity semantics change. Import
 the complete reviewed specification while preserving private policy, tests,
@@ -97,10 +105,16 @@ evidence, the import may include only the explicitly reviewed pending preparatio
 transition described there. Unchanged fleet and evidence do not qualify as
 manager staging.
 
-Use actual immediate predecessors throughout the migration:
+Use the actual immediate predecessor and both evidence histories for each
+transition. A bare `--strict` check cannot establish an evidence-only change.
+The reviewed engine permits additive preparation of both maps together,
+or pending additions alone when no other capability needs active evidence.
+Follow the separate reviews below so each record has a clear source.
+Manager staging still requires incumbent evidence and a previously integrated
+target record.
 
-1. Remove retention admission in an earlier integrated same-engine change and
-   verify convergence. Keep every other fleet setting. Obtain and review the
+1. Confirm retention removal and convergence before a pin change.
+   Keep every other fleet setting. Obtain and review the
    actual merged target engine's image scalars separately.
 2. For an established image-free fleet, integrate missing incumbent active
    records in an evidence-only commit. They describe already observed runtime
