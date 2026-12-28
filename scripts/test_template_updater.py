@@ -263,6 +263,20 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(updater.read_file(proposed, "shared.txt"), "local\nmiddle\nupstream")
         self.assertNotIn("removed.txt", updater.tree(proposed))
 
+    def test_delivery_policy_is_private_without_updater_settings(self):
+        path = "delivery-policy.json"
+        (self.adopter / updater.SETTINGS).unlink()
+        self.write(self.template, path, {"owner": "template"})
+        target = self.release("v1.3.0")
+        for present in (True, False):
+            with self.subTest(present=present):
+                if not present:
+                    (self.adopter / path).unlink()
+                head = self.commit_adopter("local delivery policy")
+                proposed, reasons = updater.prepare_tree(head, self.baseline, target)
+                self.assertFalse(reasons)
+                self.assertEqual(updater.tree(proposed).get(path), updater.tree(head).get(path))
+
     def test_absent_owned_evidence_stays_absent(self) -> None:
         (self.adopter / "next-engine-rollout-evidence.json").unlink()
         head = self.commit_adopter("no staged evidence")

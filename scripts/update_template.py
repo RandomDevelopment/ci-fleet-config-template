@@ -16,7 +16,9 @@ SOURCE = f"https://github.com/{UPSTREAM}.git"
 BRANCH = "automation/template-update"
 STATUS = ".github/template-update-status.json"
 SETTINGS = ".github/template-updater.json"
-PRESERVED = {"fleet.json", "engine-rollout-evidence.json", "next-engine-rollout-evidence.json", SETTINGS}
+PRESERVED = {
+    "fleet.json", "delivery-policy.json", "engine-rollout-evidence.json", "next-engine-rollout-evidence.json", SETTINGS,
+}
 INITIAL_OID = "0e54aaa09d0565ce103035f213953639fc068a73"
 SEMVER = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 OID = re.compile(r"[0-9a-f]{40}\Z")
@@ -302,9 +304,8 @@ def publish(repository: str, base: str, head: str, old: str | None, proposed: st
             f"- Reviewed ci-fleet commit: `{target['core']}`\n")
     if "deployer_core" in target:
         body += f"- Reviewed deployer ci-fleet commit: `{target['deployer_core']}`\n"
-    body += ("\nThe updater preserves fleet.json, rollout evidence and paths listed in .github/template-updater.json. "
-             "Review other delivery files separately. Engine-pin upgrades require a separate PR. "
-             "The updater did not execute imported code. Review the diff and normal validation before merging.\n")
+    body += ("\nReview delivery files outside the preserve list. Upgrade engine pins in a separate PR. "
+             "The updater did not execute imported code. Review the diff and validation results before merging.\n")
     if reasons:
         body += "\nManual handling required. No template files were updated.\n\n" + "\n".join(f"- {r}" for r in reasons)
         if pr and not pr["isDraft"]:

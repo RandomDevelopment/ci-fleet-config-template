@@ -32,9 +32,9 @@ Skip this check unless you keep a separate `delivery-policy.json`. The
 initializer creates no companion. Pin a reviewed, merged ci-fleet revision
 that includes the checker and its embedded validator. Keep that checkout
 outside the candidate workspace. The examples use `/trusted/ci-fleet`.
-If you use the companion, add `delivery-policy.json` to both the
-[updater preserve list](UPDATING.md#weekly-template-update-prs) and the manual
-`ADOPTER_PATHS` array. Preserving the `delivery` directory leaves this root file out.
+For older templates, keep `delivery-policy.json` in both the
+[updater preserve list](UPDATING.md#weekly-template-update-prs) and
+`ADOPTER_PATHS` until you import the updated tools and guide.
 
 The optional checker pairs fleet schema 3 with companion schema 2. The
 companion keeps its own deployment boundary at **version 1**. The template's
@@ -238,10 +238,8 @@ acceptance.
 
 ## Approval and routing restrictions
 
-In `fleet.json`, the names `development`, `staging` and `production` must match
-their host group class. Production by name or class requires `automatic: false`
-and `requires_approval: true`. These settings grant no approval. The separate
-[worker observer](UPDATING.md#worker-diagnostics) grants no deployment rights.
+Neither inventory approval flags nor the [worker observer](UPDATING.md#worker-diagnostics)
+grant deployment rights.
 
 The host accepts `manual-exact-head` or `external-exact-head` protected evidence,
 or `github-environment` with separate exact-head capability evidence for that

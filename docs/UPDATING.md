@@ -48,13 +48,8 @@ If you kept the v1.0.0 release record and imported individual fixes, run the
 alongside your existing checks. Keep the release record and both rollout
 evidence files unchanged during the import.
 
-Before importing the development validator, check your inventory. The names
-`development`, `staging` and `production` must match their host group class.
-Production by name or class requires manual deployment and approval. Each
-pool needs a distinct non-default runner group. Controllers in a pool can
-share routing labels, but two pools cannot claim the same label. Check the
-workflows that select those labels before renaming one. Remove case-only
-duplicates from each pool's repository allowlist.
+Run the reviewed validator against your inventory before importing it.
+If you change a pool label or runner group, review every workflow that uses it.
 
 ## Which version are you changing?
 
@@ -63,9 +58,6 @@ duplicates from each pool's repository allowlist.
 | Fleet schema | `fleet.json` sets `schema_version`, currently `3` | The configuration fields understood by the engine and validator. A version change needs [explicit migration tooling](#schema-migrations-are-explicit-tooling). |
 | Deployment policy boundary | `template-compatibility.json` records `deployment_policy_boundary` | V1 covers ordinary CI. V2 adds a separate staging-deployer contract with protected host-local policy. Boundary adoption leaves the fleet schema at v3 and still needs manual review. |
 | Template release | `TEMPLATE_RELEASE` records a published tag and its reviewed object ID | The snapshot of scripts, validators, examples and docs copied into the private repository. The published and prepared snapshots are listed in [release records](RELEASE.md). |
-
-Controller `engine_ref` selects a full ci-fleet commit SHA. The staging
-deployer has its own independent core pin.
 
 ## Template releases are versioned
 
@@ -179,13 +171,12 @@ exits on an error, stop and follow the recovery instructions in step 4.
    fi
    ```
 
-2. For a published release, protect the existing release history and updater
-   settings. Add your private delivery files, customized workflows and other
-   [owned paths](#import-ownership-for-engine-specification-updates), including
-   the preserve list in `.github/template-updater.json`.
+2. For a published release, add customized workflows and other
+   [owned paths](#import-ownership-for-engine-specification-updates) to this
+   array. Include the paths in `.github/template-updater.json`.
 
    ```bash
-   ADOPTER_PATHS=(TEMPLATE_RELEASE .github/template-updater.json)
+   ADOPTER_PATHS=(TEMPLATE_RELEASE .github/template-updater.json delivery-policy.json)
    ```
 
    **Stage the snapshot** for either import path. Set `TEMPLATE_BASE` to the
@@ -341,7 +332,7 @@ git fetch --no-tags template "$REVIEWED_TEMPLATE_COMMIT" || exit 1
 MERGE_SOURCE="$(git rev-parse 'FETCH_HEAD^{commit}')"
 test "$MERGE_SOURCE" = "$REVIEWED_TEMPLATE_COMMIT" || exit 1
 ADOPTER_PATHS=(fleet.json engine-rollout-evidence.json next-engine-rollout-evidence.json
-  TEMPLATE_RELEASE .github/template-updater.json)
+  TEMPLATE_RELEASE .github/template-updater.json delivery-policy.json)
 ```
 
 Add your other [owned paths](#import-ownership-for-engine-specification-updates)
@@ -384,10 +375,9 @@ published tag and object ID when applicable, and documentation impact in
 the adopter PR. Retain these identities through a squash so the next manual
 update can use the exact source snapshot as its three-way baseline.
 
-If you import the snapshot tests in `scripts/test_release_update.py`, pin
-an independently reviewed suite that includes this guide's snapshot steps.
-Adopter tests read the suite's copy of `docs/UPDATING.md`. An older guide
-that only describes merging histories cannot run these tests.
+Before importing `scripts/test_release_update.py`, pin an independently
+reviewed suite whose `docs/UPDATING.md` protects `delivery-policy.json` in
+both import procedures. Adopter tests execute the suite's copy of this guide.
 
 Run the [complete local suite](LOCAL-VALIDATION.md#run-the-complete-suite)
 on the committed PR head with the actual adopter `ADOPTER_HEAD` as
@@ -456,26 +446,13 @@ imports. Keep all required checks in place.
 
 ## Validation is pinned to immutable releases
 
-Controller `engine_ref` values and any reusable workflow references must
-be full reviewed commit SHAs, not moving tags or branches. When you
-update the pinned engine, resolve the exact merge commit on the engine's
-default branch, review it, and pin that 40-hex SHA.
+Review the merged engine commit on its default branch and pin that exact commit.
+Local strict validation cannot verify the engine contract. For supporting
+engines, use the [offline contract check](MANAGED-IMAGES.md#optional-offline-check-before-a-build).
 
-One limitation to understand: `./scripts/validate.sh --strict` runs the
-validator **vendored in your repository**, so it verifies that
-`engine_ref` is a well-formed 40-hex SHA but does not fetch that commit
-or check it against the engine's actual contract. When you adopt a new
-engine release whose `schema_version` is unchanged, update the vendored
-schema/validator from the matching reviewed template release or immutable
-template revision in the same change so validation actually exercises the
-pinned contract. Releases that introduce a new `schema_version` are the
-exception: import the new schema/validator in phase 2 of the two-phase
-rollout below, after every deployed controller runs the new engine.
-
-The complete local suite adds an independent pinned engine-policy check and a
-trusted template validator with the standalone safety rules. Its explicit
-policy revision does not change controller `engine_ref`, establish engine
-activation or make an unmerged engine a released compatibility baseline.
+For a same-schema upgrade, import the matching reviewed validator and schema
+with the engine update. For a new schema, wait until all deployed controllers
+run the supporting engine. Follow the [two-phase migration](#schema-migrations-are-explicit-tooling).
 
 Migration programs use `scripts/migrate-v<old>-to-v<new>.py`. Release notes name the exact path. If a release changes `schema_version` but does not ship that named program, stop the update.
 
@@ -982,13 +959,9 @@ Public examples keep both policies disabled. Start with the
 
 ### Address pools and the default bridge
 
-The [reviewed network contract](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/DESIRED-STATE.md#schema-v3)
-requires `docker_network_policy_config` and `docker_network_policy_adapter`.
-A bridge also needs `docker_default_bridge_cidr_config`. Check the proposed
-ranges against real host networks before using the
-[validator](../scripts/validate.py) to check gateway, overlap and capacity.
-
-For first activation, integrate these separately reviewed changes:
+Check the proposed ranges against the host networks. Verify
+`docker_network_policy_adapter` in the [reviewed engine](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/DESIRED-STATE.md#schema-v3).
+Review and integrate each step separately.
 
 1. Select and activate the compatible engine while leaving new policy fields
    absent. First remove existing storage-retention admission and verify
@@ -997,26 +970,15 @@ For first activation, integrate these separately reviewed changes:
 2. After verifying the exact engine is active, record its per-controller
    `docker_network_policy_config: true` and, for a bridge,
    `docker_default_bridge_cidr_config: true` in active rollout evidence.
-3. In a later integrated commit, add the reviewed policy without changing the
-   engine or capability evidence. Adding a bridge to an existing policy needs
-   the same prior-integrated bridge evidence. A new controller must establish
-   its configuration and evidence before introducing network policy.
+3. Add the reviewed policy without changing the engine or evidence. Follow
+   the same sequence when adding a bridge to existing pools.
 
-Retained fields require matching current evidence. When upgrading an engine
-with active network policy, stage all required engine B evidence in the
-next-engine sidecar first, then promote it with the pin change. Remove an
-unsupported bridge or network policy in a reviewed earlier change before
-selecting an older engine, and remove stale evidence when changing controllers.
+For an engine upgrade, [stage and promote the new record](#upgrade-an-image-enforced-controller).
+Remove unsupported policy before a downgrade.
 
-The optional initializer flag `--default-bridge-cidr 192.0.2.1/24` validates the
-requested bridge and prints a review-only network-policy fragment. It does not
-insert network policy into the generated fleet. Its single RFC 5737 pool supports
-up to 30 runners, with the subnet size chosen for the requested maximum. For
-larger fleets, initialize without the flag and review a larger network design
-separately. Replace RFC 5737 pool and bridge
-values with operational policy in private Git before strict validation and
-activation. This narrow address exception does not admit host addresses,
-service endpoints, VM identifiers or rendered Docker configuration.
+Use `./scripts/init.sh --help` for the optional bridge preview. Replace all
+RFC 5737 ranges in the preview before adopting it. For more than 30 runners,
+review a larger network design separately.
 
 The engine applies only reviewed Docker keys through its drain, checkpoint,
 restart, effective-network verification and health procedure. A Git revert
@@ -1042,11 +1004,8 @@ asynchronous orchestrators do not qualify. Unknown or persistent images must
 leave the daemon or carry `io.randomdevelopment.ci-fleet.retention=keep`.
 A project name, age or Docker's reclaimable estimate cannot prove ownership.
 
-To add or retain admission, the controller must be `active` or `drained`
-in both the previous and current integrated configurations. Enable a disabled
-controller without admission first, then admit retention in a later change.
-Remove admission when disabling a controller. Before changing engines, remove
-admission in an earlier integrated change and verify convergence.
+Enable a disabled controller without retention first. Remove retention when
+disabling a controller.
 
 The cleanup changes merged through engine PR157 use complete container inventory
 independently of image/cache accounting,
@@ -1058,14 +1017,9 @@ the service after its preceding network pass. Network failures stop storage work
 Without retention admission, cleanup skips image/cache accounting. Missing lists
 on an admitted daemon remain an error; an unknown response is not empty storage.
 
-Before any engine change, remove retention admission in an earlier integrated
-same-engine change and verify convergence. Upgrade with admission absent,
-preserving the two-commit evidence procedure for any reporting or network
-capabilities that remain active. A next-engine record cannot authorize retaining
-storage admission across the pin change because the reviewed evidence format
-has no storage-capability field. After the new engine is active and support,
-exclusive ownership and inventory are verified, re-admit retention in a later
-same-engine change. The host's engine-capability check remains required.
+Before changing the engine, remove retention at the current pin and verify
+convergence. Follow the [engine upgrade procedure](#upgrade-an-image-enforced-controller).
+Review the new engine and daemon inventory before re-admitting retention.
 
 The hourly service starts reclamation at 70% measured Docker filesystem use
 and targets 65%, below the unchanged 80% installer gate. Each storage pass is
@@ -1446,44 +1400,35 @@ every check still required by the current policy.
 
 ## Weekly template update PRs
 
-`.github/workflows/template-update.yml` checks every Monday and supports manual dispatch. It uses the highest newer stable published release and opens or refreshes one PR on the reserved `automation/template-update` branch. The public template skips this job. Adopters opt in by configuring `TEMPLATE_UPDATER_TOKEN`; without it, scheduled and manual runs exit successfully before checkout and without invoking the updater. No adopter registration is needed.
+To opt in, configure `TEMPLATE_UPDATER_TOKEN` in the private repository.
+Reserve `automation/template-update` for the [weekly workflow](../.github/workflows/template-update.yml).
+Keep manual work on a separate branch. The next run rebuilds the proposal
+from the current default branch.
 
 Verify [release identities](RELEASE.md#historical-preparation-and-future-releases)
 before trusting a new baseline. The updater checks pending and recorded
 releases for rewrites. It cannot prove authorship.
 
-Initialize `fleet.json` first. Without it the updater stops before proposing
-an update. It merges the recorded release, the current adopter default branch
-and the target release. Fork ancestry is unnecessary. Adopter-only files and
-nonconflicting local edits survive. The updater preserves the Git modes and
-contents of `fleet.json`, `engine-rollout-evidence.json` and
-`next-engine-rollout-evidence.json`. Absent evidence stays absent.
-It appends the new identity to the existing `TEMPLATE_RELEASE` bytes.
-
-For delivery policy or other adopter-owned files outside those paths, commit `.github/template-updater.json` before enabling the job:
+Initialize `fleet.json` first. The [updater](../scripts/update_template.py)
+preserves the fleet, rollout evidence, `delivery-policy.json` and updater
+settings, including absent files. Add other private paths to
+`.github/template-updater.json` before enabling the job.
 
 ```json
 {
-  "preserve": ["delivery", "delivery-policy.json", "docs/LOCAL_POLICY.md"]
+  "preserve": ["delivery", "docs/LOCAL_POLICY.md"]
 }
 ```
 
-Use literal repository-relative file or directory paths without trailing
-slashes or globs. The `delivery` entry covers its children. The optional
-root-level `delivery-policy.json` needs its own entry here and in
-`ADOPTER_PATHS` during manual import. The updater protects the settings file
-itself. Leave `TEMPLATE_RELEASE`, `.github/template-update-status.json` and
-their parents and descendants out of the list. Preserve validators or schema
-files only if you intend to maintain them yourself.
+List literal paths relative to the repository root. Include validators or
+schemas only if you will maintain them. When using older updater versions,
+list `delivery-policy.json` explicitly.
 
-A conflict, fleet schema migration, or change to the release's deployment policy boundary produces a draft PR containing only `.github/template-update-status.json`, with the verified identities and manual-handling reasons. The report and PR name the separate reviewed deployer commit when present. If the existing PR is ready, the updater converts it to draft before pushing and stops if conversion fails. It imports no partial update. Follow the manual update and migration procedures above, then validate and review the result before marking the PR ready. The next run rebuilds the reserved branch from the current default branch, so copy manual work to a separate branch or disable the updater while resolving it. Never use the reserved branch for other work. Ref updates use a lease to reject concurrent changes.
-
-The published `v1.0.0` manifest predates the deployment policy boundary.
-The updater accepts that omission only for the verified original tag. Moving
-from that release to a declared boundary requires manual migration. Keep the
-original entry in `TEMPLATE_RELEASE` after importing the newer release.
-
-The updater never runs fetched scripts, migrations, or validators with its write token. Maintainers run the complete local suite against its proposed commit. If the separate hosted-validation flag is enabled, `pull_request` convenience validation also runs with the validation workflow's read-only token and hosted runner. A disabled or missing convenience job does not fulfill the updater's unchanged required-check gate. The updater neither merges nor enables auto-merge. Engine-pin changes and their two-commit evidence rollout remain separate work.
+If the updater reports a conflict or migration in `.github/template-update-status.json`,
+use the manual import or migration procedure above. Moving from the original
+`v1.0.0` to a declared deployment boundary needs manual review. Keep the
+original release entry. Review the proposed commit and run the complete
+suite without the bot's write token. Upgrade engine pins separately.
 
 ### Setup for new adopters
 
@@ -1527,23 +1472,13 @@ The sample workflow expects a token already stored in the secret. GitHub App tok
 
 Protect the default branch with at least one required approving review, stale-approval dismissal, enforcement for administrators, no review bypass allowances, and the required `validate` status check with "Require branches to be up to date". Give the bot no bypass role. The updater checks this classic branch-protection configuration before writing. Ruleset-only configurations are not supported by this version. If the repository's GitHub plan does not support these protections, or the token cannot read them, the updater stops. Do not weaken the gate to work around that limit.
 
-This unchanged updater gate is stricter than the default local-validation
-choice. Enabling `CI_FLEET_HOSTED_VALIDATION` alone does not create branch
-protection, and its `hosted-validation` context does not satisfy the required
-`validate` check. While that protection remains configured, the updater may
-propose PRs, but a missing `validate` producer leaves those PRs blocked from
-merging. Removing `validate` from protection during a local-only migration
-makes the updater reject writes because its required configuration is absent.
-Use manual verified imports after the authorized migration instead of bypassing
-the gate. An updater policy redesign is separate work.
+The optional `hosted-validation` job cannot satisfy `validate`. If local-only
+migration removes that required check, switch to [manual imports](#github-template-repositories-have-no-fork-ancestry).
 
 GitHub-hosted Ubuntu supplies Python 3, GitHub CLI, and Git with `merge-tree --merge-base` support. For a local run, use a clean checkout, Python 3 and Git 2.40 or newer. Authenticate Git and GitHub CLI separately for `github.com`.
 
-After Git applies URL rewrites, `origin` must have one fetch URL and one push URL.
-Both must name the repository in `GITHUB_REPOSITORY`. You can fetch over HTTPS
-and push over SSH. Use `https://github.com/owner/repository.git`,
-`git@github.com:owner/repository.git` or `ssh://git@github.com/owner/repository.git`.
-The `.git` suffix is optional. Keep credentials out of the URLs.
+Check the effective fetch and push URLs of `origin` after Git URL rewrites.
+Both must identify the same GitHub repository. Keep credentials out of URLs.
 
 ```bash
 GITHUB_REPOSITORY=owner/repository python3 scripts/update_template.py
@@ -1556,9 +1491,8 @@ This command can push a branch and create or update a PR. Run it separately from
 The development baseline supports the current schema-v3 managed-image contract.
 Read [managed images](MANAGED-IMAGES.md) for fresh initialization, image-free
 manager staging, retained runtime evidence, image activation and rollback.
-This is a semantic migration within schema v3. The updater detects a changed
-`template_contract.managed_images` or `managed_image_identity` declaration and leaves a draft/manual report
-without importing a partial tree. A new engine pin alone is insufficient.
+Review changes to image requirements or identity rules manually, even within
+schema v3.
 
 [APT-cache adoption](APT-CACHE.md) is optional host-local work. No cache field,
 endpoint, bypass host or rendered APT configuration belongs in `fleet.json`.
