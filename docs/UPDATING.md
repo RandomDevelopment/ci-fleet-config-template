@@ -1452,7 +1452,19 @@ makes the updater reject writes because its required configuration is absent.
 Use manual verified imports after the authorized migration instead of bypassing
 the gate. An updater policy redesign is separate work.
 
-GitHub-hosted Ubuntu supplies Python 3, GitHub CLI, and Git with `merge-tree --merge-base` support. Local updater runs need those tools, a clean checkout, `GITHUB_REPOSITORY=owner/repository`, separately authorized authenticated GitHub CLI/Git, and Git 2.40 or newer. The explicit CLI entry point is `GITHUB_REPOSITORY=owner/repository python3 scripts/update_template.py`. It can push a branch and create or update a PR; it is not part of read-only local validation. It requires the same unchanged review/check gate and network access, but no Actions scheduler. Neither setup changes hosts, deploys infrastructure, or grants deployment authority.
+GitHub-hosted Ubuntu supplies Python 3, GitHub CLI, and Git with `merge-tree --merge-base` support. For a local run, use a clean checkout, Python 3 and Git 2.40 or newer. Authenticate Git and GitHub CLI separately for `github.com`.
+
+After Git applies URL rewrites, `origin` must have one fetch URL and one push URL.
+Both must name the repository in `GITHUB_REPOSITORY`. You can fetch over HTTPS
+and push over SSH. Use `https://github.com/owner/repository.git`,
+`git@github.com:owner/repository.git` or `ssh://git@github.com/owner/repository.git`.
+The `.git` suffix is optional. Keep credentials out of the URLs.
+
+```bash
+GITHUB_REPOSITORY=owner/repository python3 scripts/update_template.py
+```
+
+This command can push a branch and create or update a PR. Run it separately from read-only local validation. It requires the same review and check gate and network access, but no Actions scheduler. Neither setup changes hosts, deploys infrastructure, or grants deployment authority.
 
 ## Managed-image and host-cache adoption
 
