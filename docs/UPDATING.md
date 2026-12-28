@@ -64,15 +64,18 @@ If a published release is wrong, leave its tag object untouched, publish a new h
 
 ## GitHub template repositories have no fork ancestry
 
-A repository created with GitHub's "Use this template" button is **not**
-a fork: it has no git ancestry link to the template, so
-`git pull upstream` does not work and GitHub will never offer sync PRs.
-Updating is an explicit operation:
+A repository created with GitHub's "Use this template" button has independent
+history. A merge with a template parent puts upstream commits into the
+adopter's `base..head` checks, including historical subjects that fail the
+commit rules. Squashing later still leaves the original reviewed range to
+check. Import the reviewed snapshot on a fresh branch at the actual adopter
+base. Use Bash at the repository root and stop on any failed step. Avoid
+cherry-picking a tag range or replaying patches, which can miss merge results.
 
 1. Start from a clean tree — no uncommitted or unstaged changes,
    especially to `fleet.json`, `engine-rollout-evidence.json`, or the optional
    `next-engine-rollout-evidence.json`; the
-   procedure restores adopter-owned files from the recorded pre-merge
+   procedure restores adopter-owned files from the recorded pre-import
    commit and would silently discard an uncommitted edit. Then add the
    template as a remote and fetch its tags into that remote's tracking
    namespace. `--no-tags` prevents Git from also creating adopter-visible
@@ -129,22 +132,64 @@ Updating is an explicit operation:
    git update-ref -d refs/tmp/template-tag-check
    ```
 
-2. Record the adopter commit, then merge the target template release
-   without committing. The explicit unrelated-history flag is required
-   on the first update and harmless after the first merge establishes
-   common ancestry:
+2. For a published release, protect the existing release history and updater
+   settings. Add your private delivery files, customized workflows and other
+   [owned paths](#import-ownership-for-engine-specification-updates), including
+   the preserve list in `.github/template-updater.json`.
 
    ```bash
-   ADOPTER_HEAD="$(git rev-parse HEAD)"
-   git merge --no-ff --no-commit --allow-unrelated-histories \
-     "$MERGE_SOURCE"
+   ADOPTER_PATHS=(TEMPLATE_RELEASE .github/template-updater.json next-engine-rollout-evidence.json)
    ```
 
-   If Git reports conflicts, leave the merge in progress and continue.
-   Whether or not it conflicted, restore the adopter-owned configuration
-   from the recorded pre-merge commit. Preserve rollout evidence from that
-   commit when it exists; otherwise keep the evidence introduced by the new
-   template release. Then resolve and stage every other conflict:
+   **Stage the snapshot** for either import path. Set `TEMPLATE_BASE` to the
+   exact template commit last imported. For a release, verify the recorded
+   tag object and use its peeled commit. If you later imported an unpublished
+   snapshot, use its reviewed commit instead. For a repository created from
+   a template, recover the original source SHA even on the first update.
+   Stop if you cannot establish which snapshot you copied.
+
+   Only an adopter that has never copied template files can use `none`.
+   That gives Git an empty template tree for the first comparison. The
+   validation base stays at the actual adopter commit in every case.
+   `git merge-recursive` applies the three-way result to the index and
+   working tree without adding a merge parent. It leaves overlapping edits
+   for you to resolve.
+
+   ```bash
+   ADOPTER_HEAD="$(git rev-parse HEAD)" || exit 1
+   test ! -e "$(git rev-parse --git-path MERGE_HEAD)" || exit 1
+   TEMPLATE_BASE=REPLACE_WITH_PRIOR_TEMPLATE_COMMIT
+   if [ "$TEMPLATE_BASE" = none ]; then
+     test ! -e TEMPLATE_RELEASE || exit 1
+     TEMPLATE_BASE="$(git mktree </dev/null)" || exit 1
+   else
+     [[ "$TEMPLATE_BASE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+     git fetch --no-tags template "$TEMPLATE_BASE" || exit 1
+     test "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" = "$TEMPLATE_BASE" || exit 1
+   fi
+   [[ "$MERGE_SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+   TEMPLATE_TREE="$(git rev-parse --verify "$MERGE_SOURCE^{tree}")" || exit 1
+   SNAPSHOT_MESSAGE=(-m "chore: import reviewed template snapshot"
+     --trailer "Template-base: $TEMPLATE_BASE"
+     --trailer "Template-commit: $MERGE_SOURCE"
+     --trailer "Template-tree: $TEMPLATE_TREE")
+   git merge-recursive "$TEMPLATE_BASE" -- "$ADOPTER_HEAD" "$MERGE_SOURCE" || {
+     test "$?" = 1 && test -n "$(git ls-files -u)" || exit 1
+   }
+   for path in "${ADOPTER_PATHS[@]}"; do
+     if git cat-file -e "$ADOPTER_HEAD:$path" 2>/dev/null; then
+       git restore --source="$ADOPTER_HEAD" --staged --worktree -- "$path" || exit 1
+     else
+       git rm -r -f --ignore-unmatch -- "$path" || exit 1
+     fi
+   done
+   git diff --cached --exit-code "$ADOPTER_HEAD" -- "${ADOPTER_PATHS[@]}" || exit 1
+   ```
+
+   For a published release, restore the adopter configuration and existing
+   rollout evidence. Keep the release's initial active evidence file if the
+   adopter has none.
+   Then resolve and stage every remaining conflict.
 
    ```bash
    git restore --source="$ADOPTER_HEAD" --staged --worktree -- fleet.json
@@ -172,11 +217,8 @@ Updating is an explicit operation:
    fi
    ```
 
-3. Review the complete staged result — including any changes the merge
-   brings to `scripts/validate.sh`, the validator, or migration sources —
-   **before** executing anything the merge introduced. An erroneous or
-   compromised release must never run code in your environment
-   unreviewed:
+3. Review the complete staged result, including workflows, `scripts/validate.sh`,
+   the validator and migration sources, **before** running any imported code.
 
    ```bash
    git diff --cached
@@ -184,7 +226,7 @@ Updating is an explicit operation:
    ```
 
    If the release changes `schema_version`, run the now-reviewed target
-   release's migration tooling while this template merge is still
+   release's migration tooling while this import is still
    pending, then stage and review the mechanical `fleet.json` migration.
 4. Validate, record the reviewed release in `TEMPLATE_RELEASE` (the
    verified tag and object ID), and commit:
@@ -193,17 +235,10 @@ Updating is an explicit operation:
    ./scripts/validate.sh --strict
    printf '%s %s\n' "$NEW_TAG" "$NEW_TAG_OID" >> TEMPLATE_RELEASE
    git add TEMPLATE_RELEASE
-   git commit
+   git commit "${SNAPSHOT_MESSAGE[@]}" || exit 1
    ```
 
-   Run the [complete local suite](LOCAL-VALIDATION.md) against the committed
-   result, using the recorded pre-merge adopter commit as the base. Include the
-   original reviewed head when validating an applied merge or squash commit.
-   The focused strict check above does not replace this exact-source result.
-   Preserve existing required checks until the deliberate cutover below.
-
-   Do not cherry-pick or format-patch a tag range: either can omit
-   intermediate or merge-result changes.
+   [Check the committed import](#check-the-committed-import) before merging.
 
 ### Import an unpublished reviewed revision
 
@@ -227,49 +262,56 @@ test "$(git remote get-url template)" = \
 git fetch --no-tags template "$REVIEWED_TEMPLATE_COMMIT" || exit 1
 MERGE_SOURCE="$(git rev-parse 'FETCH_HEAD^{commit}')"
 test "$MERGE_SOURCE" = "$REVIEWED_TEMPLATE_COMMIT" || exit 1
-ADOPTER_HEAD="$(git rev-parse HEAD)"
-git merge --no-ff --no-commit --allow-unrelated-histories "$MERGE_SOURCE"
-```
-
-Continue only after a successful merge or ordinary merge conflicts. Stop on
-other Git errors. Preserve these adopter-owned paths, including their absence.
-Add your extra owned delivery files and customized workflows to the array
-before running it. Use the same ownership list as `.github/template-updater.json`
-when that file exists; do not replace application delivery workflows with the
-template's workflows.
-
-```bash
 ADOPTER_PATHS=(fleet.json engine-rollout-evidence.json next-engine-rollout-evidence.json
   TEMPLATE_RELEASE .github/template-updater.json)
-for path in "${ADOPTER_PATHS[@]}"; do
-  if git cat-file -e "$ADOPTER_HEAD:$path" 2>/dev/null; then
-    git restore --source="$ADOPTER_HEAD" --staged --worktree -- "$path" || exit 1
-  else
-    git rm -r -f --ignore-unmatch -- "$path" || exit 1
-  fi
-done
+```
+
+Add your other [owned paths](#import-ownership-for-engine-specification-updates)
+and the updater's preserve list to this array. Run only the **Stage the
+snapshot** block in [step 2](#github-template-repositories-have-no-fork-ancestry),
+starting at `ADOPTER_HEAD`. Keep the array above so that even absent rollout
+evidence stays absent. Resolve and stage every remaining conflict.
+
+```bash
 git diff --cached --exit-code "$ADOPTER_HEAD" -- "${ADOPTER_PATHS[@]}" || exit 1
 git diff --cached
 git status --short
 ```
 
-Resolve and stage every remaining conflict. Review all imported scripts,
-workflows, schema and compatibility changes before executing them. An older
+Review all imported scripts, workflows, schema and compatibility changes
+before executing them. An older
 adopter with no active evidence file may need a separately reviewed empty
 schema-version-1 evidence record before validation. Do not copy capability
 attestations from another controller. Run the reviewed policy/updater tests,
 `./scripts/validate.sh --strict`, and
-`python3 scripts/test_core_compatibility.py`, then commit the reviewed merge:
+`python3 scripts/test_core_compatibility.py`, then commit the reviewed snapshot.
 
 ```bash
 git status --short
-git commit
+git commit "${SNAPSHOT_MESSAGE[@]}" || exit 1
 ```
 
-Open an adopter PR recording the reviewed template SHA and documentation impact.
-Require a complete exact-head local result, independent review and every check
-still required by the current policy before merging. This import changes
-repository support only; engine selection, host activation and production
+### Check the committed import
+
+For either path, verify the sole parent and inspect the same range that
+the commit policy checks. It should contain just the new snapshot commit.
+
+```bash
+test "$(git show -s --format=%P HEAD)" = "$ADOPTER_HEAD" || exit 1
+git log --reverse --format=fuller "$ADOPTER_HEAD..HEAD"
+```
+
+Record the prior template baseline, reviewed source commit and tree,
+published tag and object ID when applicable, and documentation impact in
+the adopter PR. Retain these identities through a squash so the next manual
+update can use the exact source snapshot as its three-way baseline.
+
+Run the [complete local suite](LOCAL-VALIDATION.md#run-the-complete-suite)
+on the committed PR head with the actual adopter `ADOPTER_HEAD` as
+`--base` and `--main`. For an applied merge or squash, validate the applied
+commit against its actual first parent and include the original PR head
+with `--reviewed-head`. Require matching trees, independent review and all
+existing required checks. Engine selection, host activation and production
 approval remain separate steps.
 
 ## Local validation and hosted cutover
@@ -1423,13 +1465,13 @@ retirement. Removing a generic controller requires no app workflow change.
 
 When the engine introduces a new `schema_version`, the migration is a
 reviewed, mechanical transformation — not a hand edit. Apply it inside
-the pending template merge above so the new schema, validator, migration,
+the pending snapshot import above so the new schema, validator, migration,
 and migrated private configuration are validated and committed together:
 
 1. Read the migration notes for the new schema version.
-2. Start the template merge, restore the adopter's pre-merge
+2. Stage the snapshot, restore the adopter's pre-import
    `fleet.json`, and run the migration tooling shipped with that target
-   engine/template release before committing the merge.
+   engine/template release before committing the import.
 3. Run `./scripts/validate.sh --strict` and review the diff.
 4. Roll out in two phases when controllers run the older engine. The
    vendored validator understands one schema version, so importing the
