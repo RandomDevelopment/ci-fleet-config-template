@@ -82,67 +82,90 @@ history. A merge with a template parent puts upstream commits into the
 adopter's `base..head` checks, including historical subjects that fail the
 commit rules. Squashing later still leaves the original reviewed range to
 check. Import the reviewed snapshot on a fresh branch at the actual adopter
-base. Use Bash at the repository root and stop on any failed step. Avoid
-cherry-picking a tag range or replaying patches, which can miss merge results.
+base. Avoid cherry-picking a tag range or replaying patches, which can miss
+merge results.
 
-1. Start from a clean tree — no uncommitted or unstaged changes,
-   especially to `fleet.json`, `engine-rollout-evidence.json`, or the optional
-   `next-engine-rollout-evidence.json`; the
-   procedure restores adopter-owned files from the recorded pre-import
-   commit and would silently discard an uncommitted edit. Then add the
-   template as a remote and fetch its tags into that remote's tracking
-   namespace. `--no-tags` prevents Git from also creating adopter-visible
-   tags. A retargeted upstream tag
-   updates a `refs/remotes/*` ref silently, so verify the reviewed
-   object ID yourself before using any previously fetched tag ref:
+Run one block at a time in the same fresh Bash session at the adopter
+repository root. Keep these instructions outside the checkout. If the shell
+exits on an error, stop and follow the recovery instructions in step 4.
+
+1. Start with a clean tree. Restoring the committed configuration and
+   evidence would overwrite local edits. Fetch only the reviewed tag into
+   a temporary ref. `--no-tags` keeps it out of the
+   adopter's tag namespace.
 
    ```bash
-   # Hard stop on any uncommitted state; a dirty tree would be silently
-   # overwritten by the adopter-owned state restore below.
-   test -z "$(git status --porcelain)" || { echo "clean the tree first" >&2; exit 1; }
-   # one-time setup; on later runs require the existing remote to be the
-   # template, not an unrelated remote that happens to share the name:
-   if ! git remote get-url template 2>/dev/null; then
-     git remote add template https://github.com/RandomDevelopment/ci-fleet-config-template.git
-   fi
-   test "$(git remote get-url template)" = \
-     "https://github.com/RandomDevelopment/ci-fleet-config-template.git" || \
+   set -euo pipefail
+   state=$(git status --porcelain)
+   test -z "$state" || { echo "clean the tree first" >&2; exit 1; }
+   template_url="https://github.com/RandomDevelopment/ci-fleet-config-template.git"
+   git remote get-url template >/dev/null 2>&1 || {
+     test "$?" -eq 2 || exit 1  # Only a missing remote permits setup.
+     git remote add template "$template_url"
+   }
+   remote=$(git remote get-url template)
+   test "$remote" = "$template_url" || \
      { echo "remote 'template' points elsewhere; refusing to continue" >&2; exit 1; }
 
-   # Capture the tag as data and constrain its format. Never interpolate
-   # an unvalidated tag into shell commands: Git permits metacharacters
-   # in tag names, which would execute before the release is reviewed.
-   # Replace this placeholder with the reviewed release tag, such as v1.1.0.
-   NEW_TAG=REPLACE_WITH_REVIEWED_TAG
-   [[ "$NEW_TAG" =~ ^[0-9A-Za-z][0-9A-Za-z._/-]{0,127}$ ]] || exit 1
+   # Replace the placeholder with a reviewed stable tag, such as v1.1.0.
+   NEW_TAG='REPLACE_WITH_REVIEWED_TAG'
+   part='(0|[1-9][0-9]*)'
+   [[ "$NEW_TAG" =~ ^v$part\.$part\.$part$ ]] || exit 1
 
-   # The trusted baseline is the committed TEMPLATE_RELEASE file, shared
-   # by every clone. For v1.0.0 and v1.1.0, always use their published object
-   # IDs, including on a first import with no matching TEMPLATE_RELEASE entry. Fetch
-   # into a temporary ref and compare before trusting it.
-   PRIOR_TAG_OID="$(awk -v t="$NEW_TAG" '$1 == t {print $2}' TEMPLATE_RELEASE 2>/dev/null || true)"
+   # Pin both original releases even on the first import.
+   PRIOR_TAG_OID=""
+   test ! -L TEMPLATE_RELEASE
+   if [[ -e TEMPLATE_RELEASE ]]; then
+     test -f TEMPLATE_RELEASE
+     PRIOR_TAG_OID="$(awk -v t="$NEW_TAG" '$1 == t {print $2}' TEMPLATE_RELEASE)"
+   fi
    if [ "$NEW_TAG" = v1.0.0 ]; then
      PRIOR_TAG_OID=0e54aaa09d0565ce103035f213953639fc068a73
    fi
    if [ "$NEW_TAG" = v1.1.0 ]; then
      PRIOR_TAG_OID=a963f867ca5f9a968d7cb57088870e7cd8f5824e
    fi
-   git update-ref -d refs/tmp/template-tag-check 2>/dev/null || true
-   if ! git fetch --no-tags template "refs/tags/$NEW_TAG:refs/tmp/template-tag-check"; then
-     echo "tag $NEW_TAG not found upstream" >&2; exit 1
-   fi
-   # Compare the raw tag object (catches re-signing/message rewrites of
-   # annotated tags that still point at the same commit); peel separately
-   # for the merge source, which must be a commit.
+   git update-ref -d refs/tmp/template-tag-check
+   trap 'git update-ref -d refs/tmp/template-tag-check' EXIT
+   git fetch --no-tags template "refs/tags/$NEW_TAG:refs/tmp/template-tag-check"
    NEW_TAG_OID="$(git rev-parse refs/tmp/template-tag-check)"
-   MERGE_SOURCE="$(git rev-parse 'refs/tmp/template-tag-check^{commit}')"
    if [ -n "$PRIOR_TAG_OID" ] && [ "$NEW_TAG_OID" != "$PRIOR_TAG_OID" ]; then
-     # Fail closed: do not promote the rewritten tag; stop and review upstream.
-     git update-ref -d refs/tmp/template-tag-check
      echo "template tag $NEW_TAG was rewritten upstream; refusing to use it" >&2
      exit 1
    fi
+   MERGE_SOURCE="$(git rev-parse --verify "$NEW_TAG_OID^{commit}")"
+   identity=$(git for-each-ref --format='%(objectname) %(objecttype) %(tag) %(type) %(object)' \
+     refs/tmp/template-tag-check)
+   test "$identity" = "$NEW_TAG_OID tag $NEW_TAG commit $MERGE_SOURCE" || {
+     echo "expected an annotated $NEW_TAG tag pointing directly to a commit" >&2
+     exit 1
+   }
    git update-ref -d refs/tmp/template-tag-check
+   trap - EXIT
+   printf 'Tag object %s, commit %s\n' "$NEW_TAG_OID" "$MERGE_SOURCE" >&2
+   ```
+
+   Compare the raw tag object and peeled commit with the independently
+   reviewed release record. Stop here if you only need to verify a baseline.
+   For an import, require a newer stable version. GNU `sort -V` compares
+   version numbers so `v1.10.0` follows `v1.9.0`.
+
+   ```bash
+   record=$(git ls-files -- TEMPLATE_RELEASE)
+   separator=''
+   if [[ -n "$record" ]]; then
+     tags=$(awk '{print $1}' TEMPLATE_RELEASE)
+     printf '%s\n' "$tags" "$NEW_TAG" | LC_ALL=C sort -V -C -u || {
+       echo "TEMPLATE_RELEASE must contain strictly increasing releases" >&2
+       exit 1
+     }
+     # Keep trailing newlines through Bash command substitution.
+     previous=$(cat TEMPLATE_RELEASE && printf .)
+     previous=${previous%.}
+     if [[ -n "$previous" && "$previous" != *$'\n' ]]; then separator=$'\n'; fi
+   else
+     test ! -e TEMPLATE_RELEASE
+   fi
    ```
 
 2. For a published release, protect the existing release history and updater
@@ -151,7 +174,7 @@ cherry-picking a tag range or replaying patches, which can miss merge results.
    the preserve list in `.github/template-updater.json`.
 
    ```bash
-   ADOPTER_PATHS=(TEMPLATE_RELEASE .github/template-updater.json next-engine-rollout-evidence.json)
+   ADOPTER_PATHS=(TEMPLATE_RELEASE .github/template-updater.json)
    ```
 
    **Stage the snapshot** for either import path. Set `TEMPLATE_BASE` to the
@@ -170,7 +193,8 @@ cherry-picking a tag range or replaying patches, which can miss merge results.
 
    ```bash
    ADOPTER_HEAD="$(git rev-parse HEAD)" || exit 1
-   test ! -e "$(git rev-parse --git-path MERGE_HEAD)" || exit 1
+   merge_head=$(git rev-parse --git-path MERGE_HEAD) || exit 1
+   test ! -e "$merge_head" || exit 1
    TEMPLATE_BASE=REPLACE_WITH_PRIOR_TEMPLATE_COMMIT
    if [ "$TEMPLATE_BASE" = none ]; then
      test ! -e TEMPLATE_RELEASE || exit 1
@@ -178,7 +202,8 @@ cherry-picking a tag range or replaying patches, which can miss merge results.
    else
      [[ "$TEMPLATE_BASE" =~ ^[0-9a-f]{40}$ ]] || exit 1
      git fetch --no-tags template "$TEMPLATE_BASE" || exit 1
-     test "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" = "$TEMPLATE_BASE" || exit 1
+     fetched=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || exit 1
+     test "$fetched" = "$TEMPLATE_BASE" || exit 1
    fi
    [[ "$MERGE_SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 1
    TEMPLATE_TREE="$(git rev-parse --verify "$MERGE_SOURCE^{tree}")" || exit 1
@@ -187,10 +212,13 @@ cherry-picking a tag range or replaying patches, which can miss merge results.
      --trailer "Template-commit: $MERGE_SOURCE"
      --trailer "Template-tree: $TEMPLATE_TREE")
    git merge-recursive "$TEMPLATE_BASE" -- "$ADOPTER_HEAD" "$MERGE_SOURCE" || {
-     test "$?" = 1 && test -n "$(git ls-files -u)" || exit 1
+     test "$?" = 1 || exit 1
+     conflicts=$(git ls-files -u) || exit 1
+     test -n "$conflicts" || exit 1
    }
    for path in "${ADOPTER_PATHS[@]}"; do
-     if git cat-file -e "$ADOPTER_HEAD:$path" 2>/dev/null; then
+     entry=$(git ls-tree "$ADOPTER_HEAD" -- "$path") || exit 1
+     if [[ -n "$entry" ]]; then
        git restore --source="$ADOPTER_HEAD" --staged --worktree -- "$path" || exit 1
      else
        git rm -r -f --ignore-unmatch -- "$path" || exit 1
@@ -199,35 +227,41 @@ cherry-picking a tag range or replaying patches, which can miss merge results.
    git diff --cached --exit-code "$ADOPTER_HEAD" -- "${ADOPTER_PATHS[@]}" || exit 1
    ```
 
-   For a published release, restore the adopter configuration and existing
-   rollout evidence. Keep the release's initial active evidence file if the
-   adopter has none.
-   Then resolve and stage every remaining conflict.
+   For a published release, restore the adopter configuration and rollout
+   evidence. Keep the release's initial active evidence if the adopter has
+   none. Preserve the absence of pending evidence. Confirm any missing
+   path separately because `git cat-file` can also fail on a read error.
 
    ```bash
+   require_absent() {
+     entry=$(git ls-tree "$ADOPTER_HEAD" -- "$1")
+     test -z "$entry"
+   }
    git restore --source="$ADOPTER_HEAD" --staged --worktree -- fleet.json
+   active_source=$ADOPTER_HEAD
    if git cat-file -e "$ADOPTER_HEAD:engine-rollout-evidence.json" 2>/dev/null; then
      git restore --source="$ADOPTER_HEAD" --staged --worktree -- engine-rollout-evidence.json
+   else
+     require_absent engine-rollout-evidence.json
+     active_source=$MERGE_SOURCE
    fi
    if git cat-file -e "$ADOPTER_HEAD:next-engine-rollout-evidence.json" 2>/dev/null; then
      git restore --source="$ADOPTER_HEAD" --staged --worktree -- next-engine-rollout-evidence.json
+   else
+     require_absent next-engine-rollout-evidence.json
+     git rm -f --ignore-unmatch -- next-engine-rollout-evidence.json
    fi
    git status --short
    ```
 
-   If the release keeps the same `schema_version`, prove the adopter-owned
-   configuration and rollout evidence still have no staged changes:
+   Resolve and stage every remaining conflict. Check the staged files
+   against their sources before any schema migration.
 
    ```bash
-   git diff --cached --exit-code "$ADOPTER_HEAD" -- fleet.json
-   if git cat-file -e "$ADOPTER_HEAD:engine-rollout-evidence.json" 2>/dev/null; then
-     git diff --cached --exit-code "$ADOPTER_HEAD" -- engine-rollout-evidence.json
-   else
-     git diff --cached --exit-code "$MERGE_SOURCE" -- engine-rollout-evidence.json
-   fi
-   if git cat-file -e "$ADOPTER_HEAD:next-engine-rollout-evidence.json" 2>/dev/null; then
-     git diff --cached --exit-code "$ADOPTER_HEAD" -- next-engine-rollout-evidence.json
-   fi
+   conflicts=$(git ls-files --unmerged)
+   test -z "$conflicts"
+   git diff --cached --exit-code "$ADOPTER_HEAD" -- fleet.json next-engine-rollout-evidence.json "${ADOPTER_PATHS[@]}"
+   git diff --cached --exit-code "$active_source" -- engine-rollout-evidence.json
    ```
 
 3. Review the complete staged result, including workflows, `scripts/validate.sh`,
@@ -241,15 +275,35 @@ cherry-picking a tag range or replaying patches, which can miss merge results.
    If the release changes `schema_version`, run the now-reviewed target
    release's migration tooling while this import is still
    pending, then stage and review the mechanical `fleet.json` migration.
-4. Validate, record the reviewed release in `TEMPLATE_RELEASE` (the
-   verified tag and object ID), and commit:
+4. Only after review, validate the staged result and record the verified
+   tag and object ID. If writing, staging or committing fails, undo only
+   the release record change.
 
    ```bash
+   git diff --exit-code
+   git diff --cached --exit-code "$ADOPTER_HEAD" -- TEMPLATE_RELEASE
+   test ! -L TEMPLATE_RELEASE
+   if [[ -z "$record" ]]; then test ! -e TEMPLATE_RELEASE; fi
    ./scripts/validate.sh --strict
-   printf '%s %s\n' "$NEW_TAG" "$NEW_TAG_OID" >> TEMPLATE_RELEASE
-   git add TEMPLATE_RELEASE
-   git commit "${SNAPSHOT_MESSAGE[@]}" || exit 1
+   if ! { printf '%s%s %s\n' "$separator" "$NEW_TAG" "$NEW_TAG_OID" >> TEMPLATE_RELEASE &&
+          git add TEMPLATE_RELEASE &&
+          git commit "${SNAPSHOT_MESSAGE[@]}"; }; then
+     # Recover the working copy even if another process holds the index lock.
+     if [[ -n "$record" ]]; then
+       printf '%s' "$previous" > TEMPLATE_RELEASE
+     else
+       rm -f -- TEMPLATE_RELEASE
+     fi
+     git reset -q "$ADOPTER_HEAD" -- TEMPLATE_RELEASE
+     exit 1
+   fi
    ```
+
+   On failure, inspect `git status` and both staged and unstaged diffs.
+   Save any resolutions you need outside the checkout. Check the branch
+   tip and release record against the starting commit. Correct the cause
+   and retry in a clean checkout of that commit. Snapshot imports leave
+   no merge for `git merge --abort` to undo.
 
    [Check the committed import](#check-the-committed-import) before merging.
 
