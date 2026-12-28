@@ -264,6 +264,29 @@ class UpdaterTests(unittest.TestCase):
         for path, entry in updater.tree(head).items():
             self.assertEqual(updater.tree(proposed)[path], entry)
 
+    def test_split_directory_conflict_without_paths_creates_only_a_draft_report(self) -> None:
+        self.write(self.template, "commands/build", "build\n")
+        self.write(self.template, "commands/test", "test\n")
+        baseline = self.release("v1.3.0")
+        self.write(self.adopter, "ci/build", "build\n")
+        self.write(self.adopter, "local/test", "test\n")
+        self.write(self.adopter, "TEMPLATE_RELEASE", f"v1.2.0 {self.baseline['oid']}\nv1.3.0 {baseline['oid']}\n")
+        updater.git("config", "merge.renames", "true")
+        updater.git("config", "merge.directoryRenames", "conflict")
+        updater.git("add", ".")
+        updater.git("commit", "-qm", "split commands between two directories")
+        head = updater.git("rev-parse", "HEAD")
+        self.write(self.template, "commands/deploy", "deploy\n")
+        target = self.release("v1.4.0")
+
+        proposed, reasons = updater.prepare_tree(head, baseline, target)
+        self.assertEqual(reasons, ["Git reported a merge conflict without naming a path."])
+        self.assertEqual(updater.git("diff", "--name-status", head, proposed), f"A\t{updater.STATUS}")
+        self.assertEqual(json.loads(updater.read_file(proposed, updater.STATUS))["manual_handling"], reasons)
+        with patch.object(updater, "run", return_value=b"PR") as command:
+            updater.publish("fictional/config", "main", head, None, proposed, target, reasons, None)
+            self.assertIn("--draft", command.call_args.args)
+
     def test_schema_and_policy_changes_require_manual_handling(self) -> None:
         target = self.release("v1.3.0")
         for change in ("schema", "policy"):
