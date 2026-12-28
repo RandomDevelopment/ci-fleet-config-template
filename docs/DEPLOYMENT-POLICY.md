@@ -32,6 +32,9 @@ Skip this check unless you keep a separate `delivery-policy.json`. The
 initializer creates no companion. Pin a reviewed, merged ci-fleet revision
 that includes the checker and its embedded validator. Keep that checkout
 outside the candidate workspace. The examples use `/trusted/ci-fleet`.
+If you use the companion, add `delivery-policy.json` to both the
+[updater preserve list](UPDATING.md#weekly-template-update-prs) and the manual
+`ADOPTER_PATHS` array. Preserving the `delivery` directory leaves this root file out.
 
 The optional checker pairs fleet schema 3 with companion schema 2. The
 companion keeps its own deployment boundary at **version 1**. The template's

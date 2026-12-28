@@ -20,21 +20,31 @@ ROOT = Path(__file__).resolve().parents[1]
 class WorkflowTests(unittest.TestCase):
     def test_absent_token_skips_and_configured_token_runs_updater(self) -> None:
         workflow = (ROOT / ".github/workflows/template-update.yml").read_text()
+        self.assertNotIn("continue-on-error:", workflow)
         opt_in = workflow.split("      - name: Check updater opt-in\n", 1)[1].split("      - name: ", 1)[0]
         admission = textwrap.dedent(opt_in.split("        run: |\n", 1)[1])
         checkout = workflow.split("      - name: Check out the adopter's default branch\n", 1)[1].split("      - name: ", 1)[0]
         proposal = workflow.split("      - name: Propose a template release update\n", 1)[1]
+        self.assertIn("        id: opt-in\n", opt_in)
+        for step in (opt_in, proposal):
+            self.assertIn("        env:\n          GH_TOKEN: ${{ secrets.TEMPLATE_UPDATER_TOKEN }}\n", step)
         for step in (checkout, proposal):
-            self.assertIn("if: steps.opt-in.outputs.enabled == 'true'", step)
+            self.assertIn("        if: steps.opt-in.outputs.enabled == 'true'\n", step)
+        self.assertIn("        uses: actions/checkout@", checkout)
+        self.assertIn("          ref: ${{ github.event.repository.default_branch }}\n", checkout)
+        self.assertIn("          persist-credentials: false\n", checkout)
         script = textwrap.dedent(proposal.split("        run: |\n", 1)[1])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             marker = root / "calls"
             for name in ("gh", "git", "python3"):
                 stub = root / name
-                stub.write_text(f"#!/bin/sh\nprintf '%s\\n' {name} >> '{marker}'\n")
+                stub.write_text(f"#!/bin/sh\nprintf '%s\\n' {name} \"$@\" >> '{marker}'\n")
                 stub.chmod(0o755)
-            for token, expected in (("", []), ("configured", ["gh", "git", "git", "python3"])):
+            commands = ["gh", "auth", "setup-git", "git", "config", "user.name", "Template updater",
+                        "git", "config", "user.email", "template-updater@users.noreply.github.com",
+                        "python3", "scripts/update_template.py"]
+            for token, expected in (("", []), ("configured", commands)):
                 with self.subTest(configured=bool(token)):
                     marker.unlink(missing_ok=True)
                     output = root / "outputs"
@@ -44,20 +54,21 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(output.read_text(), "enabled=" + ("true" if token else "false") + "\n")
                     self.assertFalse(marker.exists(), "opt-in check invoked a checkout or updater tool")
-                    if token:
+                    if output.read_text() == "enabled=true\n":
                         result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
                         self.assertEqual(result.returncode, 0, result.stderr)
                     calls = marker.read_text().splitlines() if marker.exists() else []
                     self.assertEqual(calls, expected)
                     if not token:
                         self.assertIn("Template updates are disabled", result.stdout)
+                        result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertFalse(marker.exists(), "proposal ran tools without its own token")
 
 
 class UpdaterTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.directory = Path(self.temporary.name)
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.template = self.directory / "template"
         self.adopter = self.directory / "adopter"
         self.addCleanup(os.chdir, Path.cwd())
@@ -92,13 +103,31 @@ class UpdaterTests(unittest.TestCase):
         self.write(self.adopter, "engine-rollout-evidence.json", {"adopter": "active"})
         self.write(self.adopter, "next-engine-rollout-evidence.json", {"adopter": "next"})
         self.write(self.adopter, "delivery/policy.json", {"automatic": False, "owner": "adopter"})
-        self.write(self.adopter, updater.SETTINGS, {"preserve": ["delivery"]})
+        self.write(self.adopter, "delivery-policy.json", {"owner": "adopter"})
+        self.write(self.adopter, ".github/template-updater.json", {"preserve": ["delivery", "delivery-policy.json"]})
         self.write(self.adopter, "TEMPLATE_RELEASE", f"v1.2.0 {self.baseline['oid']}\n")
         self.write(self.adopter, "adopter-only.txt", "keep me\n")
         os.chdir(self.adopter)
+        self.head = self.commit_adopter("unrelated adopter")
+
+    def commit_adopter(self, message: str) -> str:
         updater.git("add", ".")
-        updater.git("commit", "-qm", "unrelated adopter")
-        self.head = updater.git("rev-parse", "HEAD")
+        updater.git("commit", "-qm", message)
+        return updater.git("rev-parse", "HEAD")
+
+    def branch_protection(self) -> dict:
+        return {"required_pull_request_reviews": {"required_approving_review_count": 1, "dismiss_stale_reviews": True},
+                "enforce_admins": {"enabled": True},
+                "required_status_checks": {"strict": True, "checks": [{"context": "validate"}]}}
+
+    def assert_manual_report(self, proposed: str, head: str) -> dict:
+        entries = updater.tree(proposed)
+        self.assertIn(updater.STATUS, entries)
+        del entries[updater.STATUS]
+        self.assertEqual(entries, updater.tree(head))
+        report = json.loads(updater.read_file(proposed, updater.STATUS))
+        self.assertTrue(report["manual_handling"])
+        return report["release"]
 
     def write(self, root: Path, name: str, value) -> None:
         path = root / name
@@ -153,10 +182,7 @@ class UpdaterTests(unittest.TestCase):
                 verified = updater.verify_release(self.metadata(original), original["oid"])
             proposed, reasons = updater.prepare_tree(self.head, verified, self.baseline)
             self.assertTrue(any("Deployment policy" in reason for reason in reasons), reasons)
-            entries = updater.tree(proposed)
-            self.assertIn(updater.STATUS, entries)
-            del entries[updater.STATUS]
-            self.assertEqual(entries, updater.tree(self.head))
+            self.assert_manual_report(proposed, self.head)
             later = self.release("v1.3.0")
             with self.assertRaisesRegex(ValueError, "boundary"):
                 updater.verify_release(self.metadata(later))
@@ -176,6 +202,8 @@ class UpdaterTests(unittest.TestCase):
         (self.template / "engine-rollout-evidence.json").unlink()
         self.write(self.template, "next-engine-rollout-evidence.json", {"template": "replace"})
         self.write(self.template, "delivery/policy.json", {"automatic": True})
+        self.write(self.template, "delivery-policy.json", {"owner": "template"})
+        self.write(self.template, ".github/template-updater.json", {"preserve": []})
         self.write(self.template, "new-script.txt", "new\n")
         sentinel = self.directory / "imported-code-ran"
         self.write(self.template, "scripts/validate.sh", f"#!/bin/sh\ntouch '{sentinel}'\n")
@@ -183,20 +211,22 @@ class UpdaterTests(unittest.TestCase):
         (self.template / script).chmod(0o755)
         target = self.release("v1.3.0")
         proposed, reasons = updater.prepare_tree(self.head, self.baseline, target)
-        self.assertEqual(updater.tree(target["commit"])[script][0], "100755")
-        self.assertEqual(updater.tree(proposed)[script], updater.tree(target["commit"])[script])
+        actual, expected = updater.tree(proposed), updater.tree(self.head)
+        self.assertEqual(actual[script][0], "100755")
+        self.assertEqual(actual[script], updater.tree(target["commit"])[script])
         self.assertEqual(reasons, [])
-        for path in updater.PRESERVED | {"delivery/policy.json", "adopter-only.txt"}:
-            self.assertEqual(updater.read_file(proposed, path), updater.read_file(self.head, path), path)
+        for path in ("fleet.json", "engine-rollout-evidence.json", "next-engine-rollout-evidence.json",
+                     ".github/template-updater.json", "delivery/policy.json", "delivery-policy.json", "adopter-only.txt"):
+            self.assertEqual(actual[path], expected[path], path)
         self.assertEqual(updater.read_file(proposed, "validator.txt"), "updated")
         self.assertEqual(updater.read_file(proposed, "new-script.txt"), "new")
-        self.assertEqual(updater.records(updater.read_file(proposed, "TEMPLATE_RELEASE")),
+        self.assertEqual(updater.release_records(proposed),
                          {"v1.2.0": self.baseline["oid"], "v1.3.0": target["oid"]})
         self.assertEqual(updater.git("status", "--porcelain"), "")
         self.assertEqual((self.adopter / "validator.txt").read_text(), "original\n")
         self.assertFalse(sentinel.exists())
 
-    def check_manual_migration(self, field: str, value: str, validator: str) -> str:
+    def check_manual_migration(self, field: str, value: str, validator: str) -> None:
         self.write(self.template, "template-compatibility.json", self.compatibility)
         baseline = self.release("v1.3.0")
         self.compatibility["template_contract"][field] = value
@@ -205,21 +235,17 @@ class UpdaterTests(unittest.TestCase):
         target = self.release("v1.4.0")
         proposed, reasons = updater.prepare_tree(self.head, baseline, target)
         self.assertTrue(any("Managed-image policy changed" in reason for reason in reasons), reasons)
-        for path in ("fleet.json", "TEMPLATE_RELEASE"):
-            self.assertEqual(updater.read_file(proposed, path), updater.read_file(self.head, path))
-        return updater.read_file(proposed, "validator.txt")
+        self.assert_manual_report(proposed, self.head)
 
     def test_managed_image_contract_change_requires_manual_migration_with_schema_v3(self) -> None:
         self.compatibility["template_contract"].pop("managed_images")
-        validator = self.check_manual_migration(
+        self.check_manual_migration(
             "managed_images", "required-for-fresh-strict-configurations", "must not import a partial migration\n")
-        self.assertEqual(validator, "original")
 
     def test_managed_image_identity_semantics_require_manual_import(self) -> None:
         self.compatibility["template_contract"].pop("managed_image_identity", None)
-        validator = self.check_manual_migration(
+        self.check_manual_migration(
             "managed_image_identity", "runtime-source-capability", "portable identity migration\n")
-        self.assertEqual(validator, updater.read_file(self.head, "validator.txt"))
 
     def test_three_way_merge_keeps_nonconflicting_local_edits_and_template_deletions(self) -> None:
         self.write(self.template, "shared.txt", "first\nmiddle\nlast\n")
@@ -228,9 +254,7 @@ class UpdaterTests(unittest.TestCase):
         self.write(self.adopter, "shared.txt", "local\nmiddle\nlast\n")
         self.write(self.adopter, "removed.txt", "remove in next release\n")
         self.write(self.adopter, "TEMPLATE_RELEASE", f"v1.2.0 {self.baseline['oid']}\nv1.3.0 {baseline['oid']}\n")
-        updater.git("add", ".")
-        updater.git("commit", "-qm", "local changes")
-        head = updater.git("rev-parse", "HEAD")
+        head = self.commit_adopter("local changes")
         self.write(self.template, "shared.txt", "first\nmiddle\nupstream\n")
         (self.template / "removed.txt").unlink()
         target = self.release("v1.4.0")
@@ -241,28 +265,70 @@ class UpdaterTests(unittest.TestCase):
 
     def test_absent_owned_evidence_stays_absent(self) -> None:
         (self.adopter / "next-engine-rollout-evidence.json").unlink()
-        updater.git("add", ".")
-        updater.git("commit", "-qm", "no staged evidence")
-        head = updater.git("rev-parse", "HEAD")
+        head = self.commit_adopter("no staged evidence")
         self.write(self.template, "next-engine-rollout-evidence.json", {"template": True})
         target = self.release("v1.3.0")
         proposed, reasons = updater.prepare_tree(head, self.baseline, target)
         self.assertFalse(reasons)
         self.assertNotIn("next-engine-rollout-evidence.json", updater.tree(proposed))
 
+    def test_owned_file_directory_swaps_and_adopter_rename_preserve_exact_entries(self) -> None:
+        self.write(self.template, "delivery-policy.json", {"owner": "template"})
+        self.write(self.template, "notes.txt", "first\nsecond\nthird\n")
+        baseline = self.release("v1.3.0")
+        self.write(self.adopter, "delivery/notes.txt", "first\nsecond\nthird\n")
+        self.write(self.adopter, "TEMPLATE_RELEASE", f"v1.2.0 {self.baseline['oid']}\nv1.3.0 {baseline['oid']}\n")
+        head = self.commit_adopter("move notes into delivery")
+        (self.template / "delivery/policy.json").unlink()
+        (self.template / "delivery").rmdir()
+        self.write(self.template, "delivery", "replacement\n")
+        (self.template / "delivery-policy.json").unlink()
+        self.write(self.template, "delivery-policy.json/new", "replacement\n")
+        self.write(self.template, "notes.txt", "upstream\nsecond\nthird\n")
+        self.write(self.template, "delivery-extra/new", "imported\n")
+        target = self.release("v1.4.0")
+        proposed, reasons = updater.prepare_tree(head, baseline, target)
+        self.assertFalse(reasons)
+        expected = updater.tree(head)
+        actual = updater.tree(proposed)
+        self.assertEqual(actual.pop("delivery-extra/new"), updater.tree(target["commit"])["delivery-extra/new"])
+        del actual["TEMPLATE_RELEASE"], expected["TEMPLATE_RELEASE"]
+        self.assertEqual(actual, expected)
+
+    def test_release_history_keeps_original_bytes_and_mode(self) -> None:
+        target = self.release("v1.3.0")
+        path = self.adopter / "TEMPLATE_RELEASE"
+        for ending in (b"\r\n", b""):
+            with self.subTest(ending=ending):
+                original = f"  v1.2.0\t{self.baseline['oid']}  ".encode() + ending
+                path.write_bytes(original)
+                path.chmod(0o755)
+                head = self.commit_adopter("format release record")
+                proposed, reasons = updater.prepare_tree(head, self.baseline, target)
+                self.assertFalse(reasons)
+                self.assertEqual(updater.tree(proposed)["TEMPLATE_RELEASE"][0], "100755")
+                self.assertEqual(updater.run("git", "show", f"{proposed}:TEMPLATE_RELEASE"),
+                                 original + (b"" if ending else b"\n") + f"v1.3.0 {target['oid']}\n".encode())
+        path.write_bytes(original + b"\n \t\n")
+        head = self.commit_adopter("blank line in release history")
+        with self.assertRaisesRegex(ValueError, "TEMPLATE_RELEASE line 2"):
+            updater.release_records(head)
+
+    def test_missing_fleet_stops_before_merge(self) -> None:
+        (self.adopter / "fleet.json").unlink()
+        head = self.commit_adopter("remove fleet")
+        with self.assertRaisesRegex(ValueError, "initialize fleet.json"):
+            updater.prepare_tree(head, self.baseline, self.release("v1.3.0"))
+
     def test_conflict_creates_only_manual_report_without_partial_update(self) -> None:
         self.write(self.adopter, "validator.txt", "adopter override\n")
-        updater.git("add", ".")
-        updater.git("commit", "-qm", "custom validator")
-        head = updater.git("rev-parse", "HEAD")
+        head = self.commit_adopter("custom validator")
         self.write(self.template, "validator.txt", "upstream change\n")
         self.write(self.template, "new-script.txt", "must not import\n")
         target = self.release("v1.3.0")
         proposed, reasons = updater.prepare_tree(head, self.baseline, target)
         self.assertEqual(reasons, ["Merge conflict in validator.txt"])
-        self.assertEqual(updater.tree(proposed).keys() - updater.tree(head).keys(), {updater.STATUS})
-        for path, entry in updater.tree(head).items():
-            self.assertEqual(updater.tree(proposed)[path], entry)
+        self.assert_manual_report(proposed, head)
 
     def test_split_directory_conflict_without_paths_creates_only_a_draft_report(self) -> None:
         self.write(self.template, "commands/build", "build\n")
@@ -299,12 +365,11 @@ class UpdaterTests(unittest.TestCase):
                 proposed, reasons = updater.prepare_tree(self.head, self.baseline,
                                                         {**target, "compatibility": compatibility})
                 self.assertEqual(len(reasons), 1)
-                self.assertEqual(updater.read_file(proposed, "TEMPLATE_RELEASE"),
-                                 updater.read_file(self.head, "TEMPLATE_RELEASE"))
-                self.assertIn("manual_handling", json.loads(updater.read_file(proposed, updater.STATUS)))
+                self.assert_manual_report(proposed, self.head)
 
     def test_v1_to_v2_and_deployer_pin_changes_import_only_manual_report(self) -> None:
-        target = self.release("v1.3.0")
+        with patch.object(updater, "SOURCE", str(self.template)):
+            target = updater.verify_release(self.metadata(self.release("v1.3.0")))
         for change in ("v1-to-v2", "deployer-pin"):
             with self.subTest(change=change):
                 baseline = json.loads(json.dumps(self.baseline))
@@ -318,9 +383,8 @@ class UpdaterTests(unittest.TestCase):
                     previous_deployer["reviewed_core"]["commit"] = "689c7c00deb0eebcb25f2284334a9f7168a25575"
                 proposed, reasons = updater.prepare_tree(self.head, baseline, target)
                 self.assertEqual(reasons, ["Deployment policy compatibility changed; review the new boundary manually."])
-                self.assertEqual(updater.tree(proposed).keys() - updater.tree(self.head).keys(), {updater.STATUS})
-                for path, entry in updater.tree(self.head).items():
-                    self.assertEqual(updater.tree(proposed)[path], entry, path)
+                release = self.assert_manual_report(proposed, self.head)
+                self.assertEqual(release["deployer_core"], target["deployer_core"])
 
     def test_tag_verification_detects_message_rewrite_and_wrong_identities(self) -> None:
         target = self.release("v1.3.0")
@@ -343,14 +407,35 @@ class UpdaterTests(unittest.TestCase):
     def test_lightweight_unpublished_and_ambiguous_release_notes_are_rejected(self) -> None:
         target = self.release("v1.3.0")
         with patch.object(updater, "SOURCE", str(self.template)):
-            for field in ("draft", "prerelease"):
-                with self.subTest(field=field), self.assertRaises(ValueError):
-                    updater.verify_release({**self.metadata(target), field: True})
+            unpublished = self.metadata(target)
+            del unpublished["published_at"]
+            for metadata in (unpublished, {**unpublished, "published_at": None},
+                             {**self.metadata(target), "draft": True}, {**self.metadata(target), "prerelease": True}):
+                with self.subTest(metadata=metadata), self.assertRaisesRegex(ValueError, "published stable"):
+                    updater.verify_release(metadata)
             os.chdir(self.template)
             updater.git("tag", "-f", target["tag"], target["commit"])
             os.chdir(self.adopter)
             with self.assertRaisesRegex(ValueError, "annotated tag"):
                 updater.verify_release(self.metadata({**target, "oid": target["commit"]}))
+
+    def test_published_tags_have_independently_known_identities(self) -> None:
+        for tag, oid in (("v1.0.0", "0e54aaa09d0565ce103035f213953639fc068a73"),
+                         ("v1.1.0", "a963f867ca5f9a968d7cb57088870e7cd8f5824e")):
+            with self.subTest(tag=tag), patch.object(updater, "SOURCE", str(self.template)):
+                self.assertEqual(updater.records(f"{tag} {oid}"), {tag: oid})
+                with self.assertRaisesRegex(ValueError, "rewritten"):
+                    updater.records(f"{tag} {'f' * 40}")
+                with self.assertRaisesRegex(ValueError, "rewritten"):
+                    updater.verify_release(self.metadata(self.release(tag)))
+
+    def test_null_boundary_is_not_the_original_omission(self) -> None:
+        self.compatibility["deployment_policy_boundary"] = None
+        self.write(self.template, "template-compatibility.json", self.compatibility)
+        original = self.release("v1.0.0")
+        with patch.object(updater, "SOURCE", str(self.template)), patch.object(updater, "INITIAL_OID", original["oid"]):
+            with self.assertRaisesRegex(ValueError, "invalid deployment policy boundary"):
+                updater.verify_release(self.metadata(original))
 
     def test_duplicate_release_identities_include_malformed_values(self) -> None:
         target = self.release("v1.3.0")
@@ -379,13 +464,11 @@ class UpdaterTests(unittest.TestCase):
             ):
                 with self.subTest(body=body), self.assertRaisesRegex(ValueError, "deployer"):
                     updater.verify_release({**metadata, "body": body})
-            compatibility = json.loads(json.dumps(self.compatibility))
-            compatibility["deployment_policy_boundary"] = {
+            self.compatibility["deployment_policy_boundary"] = {
                 "version": 1, "status": "logical-inventory-only", "approval_validation": False,
             }
-            self.write(self.template, "template-compatibility.json", compatibility)
+            self.write(self.template, "template-compatibility.json", self.compatibility)
             legacy = self.release("v1.4.0")
-            legacy["compatibility"] = compatibility
             notes = self.metadata(legacy)
             notes["body"] = notes["body"].replace("\n", " \r\n")
             self.assertNotIn("deployer_core", updater.verify_release(notes))
@@ -458,68 +541,96 @@ class UpdaterTests(unittest.TestCase):
                 self.assertNotIn("do-not-log", str(error.exception))
 
     def test_review_gate_fails_closed(self) -> None:
-        protection = {"required_pull_request_reviews": {"required_approving_review_count": 1,
-                       "dismiss_stale_reviews": True}, "enforce_admins": {"enabled": True},
-                      "required_status_checks": {"strict": True, "checks": [{"context": "validate"}]}}
+        protection = self.branch_protection()
         with patch.object(updater, "api", return_value=protection):
             updater.require_review("fictional/config", "main")
         for key in protection:
             with self.subTest(key=key), patch.object(updater, "api", return_value={
                     k: v for k, v in protection.items() if k != key}), self.assertRaises(ValueError):
                 updater.require_review("fictional/config", "main")
-        protection["required_pull_request_reviews"]["bypass_pull_request_allowances"] = {"apps": ["bot"]}
-        with patch.object(updater, "api", return_value=protection), self.assertRaises(ValueError):
-            updater.require_review("fictional/config", "main")
+        for section, field, value in (
+            ("required_pull_request_reviews", "required_approving_review_count", 0),
+            ("required_pull_request_reviews", "dismiss_stale_reviews", False),
+            ("required_pull_request_reviews", "bypass_pull_request_allowances", {"apps": ["bot"]}),
+            ("enforce_admins", "enabled", False),
+            ("required_status_checks", "strict", False),
+            ("required_status_checks", "checks", [{"context": "hosted-validation"}]),
+        ):
+            invalid = {**protection, section: {**protection[section], field: value}}
+            with self.subTest(field=field), patch.object(updater, "api", return_value=invalid), self.assertRaises(ValueError):
+                updater.require_review("fictional/config", "main")
 
     def test_weekly_refresh_uses_one_pr_latest_stable_and_checks_pending_identity(self) -> None:
         remote = self.directory / "origin.git"
         subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
         updater.git("remote", "add", "origin", str(remote))
         updater.git("push", "-q", "origin", "HEAD:main")
+        earlier = self.release("v1.3.0")
         self.write(self.template, "validator.txt", "updated\n")
-        target = self.release("v1.3.0")
-        releases = [self.metadata(self.baseline), self.metadata(target),
-                    {**self.metadata(target), "tag_name": "v9.0.0", "prerelease": True}]
+        target = self.release("v1.10.0")
+        releases = [[self.metadata(self.baseline), self.metadata(earlier),
+                     {**self.metadata(target), "tag_name": "v9.0.0", "prerelease": True}], [self.metadata(target)]]
         calls = []
+        pushes = []
         real_run = updater.run
         pr = None
+
+        def fake_api(path):
+            if path == "repos/fictional/config":
+                return {"default_branch": "main"}
+            self.assertEqual(path, "repos/fictional/config/branches/main/protection")
+            return protection
 
         def fake_run(*args, **kwargs):
             if args[:3] == ("git", "remote", "get-url"):
                 return b"https://github.com/fictional/config.git\n"
             if args[0] != "gh":
+                if args[:2] == ("git", "push"):
+                    pushes.append(args[2:])
+                if args[:2] == ("git", "commit-tree") and args[3:5] == ("-p", self.head):
+                    calls.append(args)
                 return real_run(*args, **kwargs)
             calls.append(args)
             if args[1:3] == ("api", f"repos/{updater.UPSTREAM}/releases?per_page=100"):
-                return json.dumps([releases]).encode()
+                self.assertEqual(args[3:], ("--paginate", "--slurp"))
+                return json.dumps(releases).encode()
             if args[1:3] == ("pr", "list"):
                 return json.dumps([pr] if pr else []).encode()
             return b"https://github.com/fictional/config/pull/1\n"
 
-        with patch.object(updater, "run", side_effect=fake_run), patch.object(updater, "api", return_value={
-                "default_branch": "main"}), patch.object(updater, "require_review"), patch.object(
+        with patch.object(updater, "run", side_effect=fake_run), patch.object(updater, "api", side_effect=fake_api), patch.object(
                 updater, "SOURCE", str(self.template)), patch.dict(os.environ, {"GITHUB_REPOSITORY": "fictional/config"}):
+            branch = "refs/heads/automation/template-update"
+            protection = {}
+            with self.assertRaisesRegex(ValueError, "default branch must require review"):
+                updater.main()
+            self.assertFalse(pushes)
+            protection = self.branch_protection()
             updater.main()
-            first = updater.git("ls-remote", "--heads", "origin", f"refs/heads/{updater.BRANCH}").split()[0]
+            first = updater.git("ls-remote", "--heads", "origin", branch).split()[0]
+            self.assertEqual(pushes, [("origin", f"--force-with-lease={branch}:", f"{first}:{branch}")])
             pr = {"number": 1, "isDraft": False, "isCrossRepository": False}
-            legacy = updater.git("commit-tree", first + "^{tree}", "-p", self.head, "-m", "Update template to v1.3.0")
-            updater.git("push", "origin", f"+{legacy}:refs/heads/{updater.BRANCH}")
+            legacy = updater.git("commit-tree", first + "^{tree}", "-p", self.head, "-m", "Update template to v1.10.0")
+            updater.git("push", "origin", f"+{legacy}:{branch}")
+            pushes.clear()
             updater.main()
-            refreshed = updater.git("ls-remote", "--heads", "origin", f"refs/heads/{updater.BRANCH}").split()[0]
+            refreshed = updater.git("ls-remote", "--heads", "origin", branch).split()[0]
             self.assertNotEqual(refreshed, legacy)
-            self.assertEqual(updater.git("show", "-s", "--format=%s", refreshed), "chore: update template to v1.3.0")
+            self.assertEqual(updater.git("show", "-s", "--format=%s", refreshed), "chore: update template to v1.10.0")
+            self.assertEqual(pushes, [("origin", f"--force-with-lease={branch}:{legacy}", f"{refreshed}:{branch}")])
+            pushes.clear()
+            before = len(calls)
             updater.main()
-            second = updater.git("ls-remote", "--heads", "origin", f"refs/heads/{updater.BRANCH}").split()[0]
+            self.assertFalse(pushes)
+            self.assertFalse(any(call[:2] == ("git", "commit-tree") for call in calls[before:]))
+            second = updater.git("ls-remote", "--heads", "origin", branch).split()[0]
             self.assertEqual(refreshed, second)
             self.assertEqual(sum(call[1:3] == ("pr", "create") for call in calls), 1)
             self.assertEqual(sum(call[1:3] == ("pr", "edit") for call in calls), 2)
-            original_oid = target["oid"]
-            target["oid"] = "f" * 40
-            releases[1] = self.metadata(target)
+            releases[1][0] = self.metadata({**target, "oid": "f" * 40})
             with self.assertRaisesRegex(ValueError, "rewritten"):
                 updater.main()
-            target["oid"] = original_oid
-            releases[1] = self.metadata(target)
+            releases[1][0] = self.metadata(target)
             # Once merged, a weekly run must not create another PR for the same release.
             updater.git("push", "origin", f"{second}:refs/heads/main")
             pr = None
@@ -527,26 +638,62 @@ class UpdaterTests(unittest.TestCase):
             self.assertEqual(sum(call[1:3] in (("pr", "create"), ("pr", "edit")) for call in calls), 3)
 
     def test_manual_pr_is_draft_and_existing_pr_is_converted_to_draft(self) -> None:
-        target = self.release("v1.3.0")
-        with patch.object(updater, "run", return_value=b"PR") as command, patch.object(
-                updater, "git", return_value="commit"):
-            updater.publish("fictional/config", "main", self.head, None, "tree", target, ["conflict"], None)
+        with patch.object(updater, "run", return_value=b"PR") as command:
+            updater.publish("fictional/config", "main", self.head, None, "tree", self.baseline, ["conflict"], None)
             self.assertIn("--draft", command.call_args.args)
-            updater.publish("fictional/config", "main", self.head, None, "tree", target, ["conflict"],
+            command.reset_mock()
+            updater.publish("fictional/config", "main", self.head, "old", "tree", self.baseline, ["conflict"],
                             {"number": 1, "isDraft": False})
-            self.assertTrue(any(call.args[1:3] == ("pr", "ready") and "--undo" in call.args
-                                for call in command.call_args_list))
+            writes = [call.args for call in command.call_args_list if call.args[:2] in (("gh", "pr"), ("git", "push"))]
+            self.assertEqual(writes[0], ("gh", "pr", "ready", "1", "--undo", "--repo", "fictional/config"))
+            self.assertEqual(writes[1][:2], ("git", "push"))
+            self.assertEqual(writes[2][:3], ("gh", "pr", "edit"))
+
+    def test_failed_draft_conversion_leaves_branch_untouched(self) -> None:
+        def fail_conversion(*args, **kwargs):
+            if args[:3] == ("gh", "pr", "ready"):
+                raise RuntimeError("cannot convert")
+            return b"commit"
+
+        with patch.object(updater, "run", side_effect=fail_conversion) as command:
+            with self.assertRaisesRegex(RuntimeError, "cannot convert"):
+                updater.publish("fictional/config", "main", self.head, "old", "tree", self.baseline, ["conflict"],
+                                {"number": 1, "isDraft": False})
+            self.assertFalse(any(call.args[:2] == ("git", "push") or call.args[:3] == ("gh", "pr", "edit")
+                                 for call in command.call_args_list))
+
+    def test_proposal_names_only_verified_deployer_and_keeps_existing_draft(self) -> None:
+        with patch.object(updater, "SOURCE", str(self.template)):
+            target = updater.verify_release(self.metadata(self.baseline))
+
+        def inspect(*args, **kwargs):
+            if args[:2] == ("gh", "pr"):
+                self.assertEqual(args[2], "edit")
+                body = Path(args[args.index("--body-file") + 1]).read_text()
+                if "deployer_core" in release:
+                    self.assertIn(f"- Reviewed deployer ci-fleet commit: `{target['deployer_core']}`", body)
+                else:
+                    self.assertNotIn("Reviewed deployer", body)
+            return b"commit"
+
+        with patch.object(updater, "run", side_effect=inspect) as command:
+            for release in (target, self.baseline):
+                for reasons in ([], ["migration"]):
+                    updater.publish("fictional/config", "main", self.head, "old", "tree", release, reasons,
+                                    {"number": 1, "isDraft": True})
+                    self.assertEqual(command.call_args.args[:3], ("gh", "pr", "edit"))
 
     def test_invalid_records_and_preserve_paths_fail_closed(self) -> None:
         for raw in ("", "v1.0.0 " + "f" * 40, "v1.2.0 bad", "v1.2.0 " + "f" * 40 + "\nv1.1.0 " + "f" * 40):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 updater.records(raw)
-        for path in ("/tmp/file", "../fleet.json", ".git/config", "delivery/", 1):
-            self.write(self.adopter, updater.SETTINGS, {"preserve": [path]})
-            updater.git("add", ".")
-            updater.git("commit", "-qm", "invalid settings")
-            with self.subTest(path=path), self.assertRaises(ValueError):
-                updater.preserved_paths(updater.git("rev-parse", "HEAD"))
+        paths = ("/tmp/file", "../fleet.json", ".git/config", "delivery/", 1, "delivery/*.json", "p?th", "[ab]",
+                 "TEMPLATE_RELEASE", "TEMPLATE_RELEASE/child", ".github", ".github/template-update-status.json")
+        for settings in (None, ["preserve"], {"preserve": None}, *({"preserve": [path]} for path in paths)):
+            self.write(self.adopter, updater.SETTINGS, settings)
+            head = self.commit_adopter("invalid settings")
+            with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, "preserve"):
+                updater.preserved_paths(head)
 
 
 if __name__ == "__main__":

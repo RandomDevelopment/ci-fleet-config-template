@@ -62,14 +62,18 @@ deployer has its own independent core pin.
 
 ## Template releases are versioned
 
-This template publishes tagged releases. Record the release you started
-from **in versioned repository data** — a `TEMPLATE_RELEASE` file at the
-repository root containing the tag name and its reviewed 40-hex object
-ID, one per line — and review release notes when updating. Keeping the
-reviewed object ID in Git means every clone and every maintainer shares
-the same rewrite-detection baseline; a local-only ref cannot do that.
-Treat template files as vendored code: update them deliberately, not
-casually.
+Commit one release tag and its reviewed 40-hex annotated tag object ID per
+line in `TEMPLATE_RELEASE` at the repository root. Keep entries in increasing
+version order without blank lines so every clone can check for rewrites. Review the release notes
+before each update.
+
+Before a first import, obtain the expected object ID and commit independently
+of the fetched ref. Check that the release is published, stable and newer
+than your recorded version. Verify the annotation names that exact tag and
+points directly to the expected commit. Match the engine and any separate
+deployer identity to the release notes and compatibility record. Stop on any
+missing or conflicting evidence. See the [published identities](RELEASE.md)
+for `v1.0.0` and `v1.1.0`.
 
 The initial [`v1.0.0` release](https://github.com/RandomDevelopment/ci-fleet-config-template/releases/tag/v1.0.0) was published on September 2, 2026. Its annotated tag object is `0e54aaa09d0565ce103035f213953639fc068a73`, peeling to template commit `cf4a4d143540e0c70e1f301061038bbf95f04398`. See [release evidence and the historical preparation record](RELEASE.md). `template-compatibility.json` records the historical preparation state committed before publication. Keep that record and the released commit unchanged. Verify the tag object using the procedure below before adopting it.
 
@@ -438,13 +442,10 @@ relying on it, and confirm hosted execution is actually available. A hosted
 outage can leave that old path blocked. Keep the host on its last accepted
 configuration until the reviewed recovery procedure succeeds.
 
-The updater has a separate unchanged write gate. Its current automatic and CLI
-paths require classic branch protection with a required `validate` status. A
-passing or skipped `hosted-validation` job cannot satisfy it. A local-only
-cutover can therefore stop the updater. Use the verified manual
-release import in this guide instead; do not weaken the updater's protections
-to force it to run. This migration changes no settings, keys, private pins or
-live host by itself.
+The updater still requires [classic protection](#weekly-template-update-prs)
+and a required `validate` status. A `hosted-validation` result cannot satisfy
+that gate. If local-only cutover stops the updater, use verified manual
+imports. Keep all required checks in place.
 
 ## Validation is pinned to immutable releases
 
@@ -495,6 +496,16 @@ Apply this ownership map before merging, and add actual customized paths to
 | `.github/workflows/validate.yml`, updater policy and customized delivery workflows | Preserve required checks, permissions, immutable suite/engine pins and established workflow ownership. No optional upstream job may replace a required producer. |
 | `fleet.json`, active evidence, delivery policy, `TEMPLATE_RELEASE`, historical compatibility | Preserve byte-for-byte, including absence, during specification import. Review engine selection and policy changes separately against their actual immediate predecessors. |
 | `next-engine-rollout-evidence.json` | Preserve unless the import includes the explicitly reviewed evidence-preparation transition below. Retain its actual predecessor bytes as validation input. |
+
+Before importing, check whether an image-free fleet needs a manager pin
+change. If so, [remove retention and verify convergence](MANAGED-IMAGES.md#upgrade-an-image-free-adopter)
+under the current policy first. Review the full transition against the actual
+predecessor. For evidence-only preparation, supply `--strict` with
+`--previous-config` and the preceding evidence files via
+`--previous-rollout-evidence` and `--previous-next-engine-rollout-evidence`.
+Include the current active and pending files too. Omit an evidence argument
+only if the file was absent at that revision. A bare strict check lacks
+that history.
 
 An established image-free fleet with unchanged active and pending evidence fails
 the strict manager-staging no-change guard. For an adopter with explicit active
@@ -1106,17 +1117,19 @@ After bootstrap, a separately authorized root operator must verify the
 installed manager supports that capability and review its trusted installed
 configuration baseline, last-known-good record, and compatible recovery
 checkpoint. Do not enable the gate before a first installation or while an
-older manager is installed. Give the existing host-side GitHub App read-only
-Contents, Pull requests, and Actions permissions on the configuration
-repository. It needs no approval or write authority.
+older manager is installed. Give the host-side GitHub App read-only Contents
+and Pull requests permissions on the configuration repository. Add read-only
+Actions permission when the host policy requires hosted results. Give the App
+no approval or write authority.
 
 The operator provisions `/etc/ci-fleet/config-review-policy.json` and
 `/etc/ci-fleet/config-review-required`, which contains exactly `1` followed by
 a newline. Both must be root-owned regular files with mode `0600`, in
 root-owned directories that reject group and other writes. Follow the reviewed
 [fictional policy example](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/host/config-review-policy.json.example)
-for the numeric repository, workflow, and allowed reviewer IDs, trusted branch,
-and required job names. Keep the policy, marker, credentials, rendered runtime
+for the hosted policy's numeric IDs, trusted branch and required jobs.
+For signed local results, follow the [v2 cutover](#local-validation-and-hosted-cutover)
+and the [engine signing contract](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/CONFIGURATION-APPROVAL.md#signed-local-validation). Keep the policy, marker, credentials, rendered runtime
 configuration, and approval evidence host-local, outside public and private
 Git configuration. Candidate configuration cannot disable the gate. Either
 file's presence requires verification; a remaining marker with missing policy
@@ -1141,11 +1154,13 @@ or policy-adapter resume, the trusted installed verifier requires:
   an outstanding trusted `CHANGES_REQUESTED` decision blocks acceptance.
   The explicit Codex opt-in below can accept its narrow verified clean response.
   Other comments, reactions and generic completion summaries do not grant approval.
-- The latest push run of the pinned workflow on the exact applied SHA must
-  complete successfully for the trusted repository and branch. Every required
-  named job must succeed in that same run attempt. Successful PR merge-ref
-  checks alone are insufficient; queued, missing, skipped, cancelled, or failed
-  checks are rejected.
+- Policy v1 requires hosted results. Policy v2 requires a signed full local
+  result and also requires hosted results if it specifies `workflow_id` and
+  `required_jobs`. Supply both hosted fields or omit both under v2.
+- When hosted results are required, the latest push run on the exact applied
+  SHA must succeed on the trusted repository and branch. Every required job
+  must succeed in the same attempt. A PR merge-ref result, missing job,
+  skip, cancellation or pending run cannot satisfy this check.
 
 Direct pushes, unavailable or incomplete evidence, missing permissions, and
 API/network failures reject a candidate. The running controller and its
@@ -1196,9 +1211,9 @@ for the current head after any base change. A dashboard alone cannot approve.
 If subsequent activity invalidates the decision or the verifier cannot check
 its history, obtain a fresh review. Resolve outstanding change requests.
 
-Tree equality, ancestry, independent identity, successful exact-applied-SHA push
-workflow/jobs, trusted baselines, recovery enforcement and API failure behavior
-remain required. PR CI, a merge, comment, reaction or template release alone
+Tree equality, ancestry, independent identity, all validation evidence required
+by the selected host policy, trusted baselines, recovery enforcement and API
+failure behavior remain required. PR CI, a merge, comment, reaction or template release alone
 does not prove host acceptance. After separately authorized activation, verify
 real permissions, accepted/rejected reviews, compatible upgrade/recovery and
 a later timer cycle. This grants no deployment or privileged-role authority.
@@ -1234,12 +1249,10 @@ the nested deployer core pin. Do not bypass that report by changing its version.
    independently pinned deployer in derived repositories too; only embedded
    ordinary-CI byte comparisons are upstream-only. Network or digest failures
    reject verification. This step changes repository support only.
-3. Review the application-owned adapter and immutable image separately. Resolve
-   its data, migration, network, ingress, credentials and rollback requirements
-   against the constrained broker before selecting it. Retain the existing
-   deployment path. Track application work in
-   [MMPriceFeed #126](https://github.com/RandomDevelopment/mmrss/issues/126) and
-   [TF2 Recommendation Engine #373](https://github.com/RandomDevelopment/TF2-Recommendation-Engine/issues/373).
+3. Review the application adapter and immutable image separately. Resolve data,
+   migration, network, ingress, credential and rollback requirements against the
+   broker before cutover. Keep the existing path. Track
+   [MMPriceFeed #126](https://github.com/RandomDevelopment/mmrss/issues/126) and [TF2 Recommendation Engine #373](https://github.com/RandomDevelopment/TF2-Recommendation-Engine/issues/373).
 4. Before host work, obtain separate operator authorization for the isolated
    staging target, rootless daemon, protected credential/artifact provisioning,
    independent exact-source/exact-artifact approval, checkpoint creation and
@@ -1253,11 +1266,9 @@ the nested deployer core pin. Do not bypass that report by changing its version.
    issue. Production remains disabled; inventory or additional evidence cannot
    enable deployment, cleanup or rollback in the reviewed core.
 
-The deployer core pin is independent of controller `engine_ref`. Do not advance
-controller pins merely to adopt the deployer. Before any separate controller
-upgrade, remove and converge storage-retention admission. Any remaining active
-reporting or network fields still require the two integrated commits for
-next-engine evidence and promotion.
+The deployer pin is independent of controller `engine_ref`. Leave controller
+pins unchanged. For a separate controller upgrade, [remove retention first and
+stage evidence](#upgrade-an-image-enforced-controller).
 
 ### Verified-stop rollback for staging
 
@@ -1389,8 +1400,9 @@ sudo python3 /opt/ci-fleet/current/scripts/health.py capacity-report
 
 The read-only JSON report groups data by logical pool and reports nearest-rank
 p50 and p95 values for observed host and runner metrics, along with sample and
-anonymous runner-observation counts. An empty report means no managed runner
-was observed. Sampling runs on the host, keeps bounded history there, and does
+anonymous runner-observation counts. An empty report can mean the sampler
+collected no usable samples. Check sample availability before concluding
+that no managed runner ran. Sampling runs on the host, keeps bounded history there, and does
 not add data to heartbeat or outbound status-report payloads. The reviewed
 [capacity telemetry contract](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/CAPACITY-TELEMETRY.md)
 defines the retention and data boundaries. The sampler discards records older
@@ -1433,19 +1445,31 @@ Verify [release identities](RELEASE.md#historical-preparation-and-future-release
 before trusting a new baseline. The updater checks pending and recorded
 releases for rewrites. It cannot prove authorship.
 
-Updates use a three-way merge of the recorded template snapshot, the current adopter default branch, and the target snapshot. Fork ancestry is unnecessary. Adopter-only files and nonconflicting local edits survive. `fleet.json`, `engine-rollout-evidence.json`, and `next-engine-rollout-evidence.json` remain byte-for-byte unchanged, including their absence. This preserves fleet settings, engine pins, and the delivery inventory/policy inside `fleet.json`.
+Initialize `fleet.json` first. Without it the updater stops before proposing
+an update. It merges the recorded release, the current adopter default branch
+and the target release. Fork ancestry is unnecessary. Adopter-only files and
+nonconflicting local edits survive. The updater preserves the Git modes and
+contents of `fleet.json`, `engine-rollout-evidence.json` and
+`next-engine-rollout-evidence.json`. Absent evidence stays absent.
+It appends the new identity to the existing `TEMPLATE_RELEASE` bytes.
 
 For delivery policy or other adopter-owned files outside those paths, commit `.github/template-updater.json` before enabling the job:
 
 ```json
 {
-  "preserve": ["delivery", "docs/LOCAL_POLICY.md"]
+  "preserve": ["delivery", "delivery-policy.json", "docs/LOCAL_POLICY.md"]
 }
 ```
 
-Entries are repository-relative file or directory paths, without trailing slashes or globs. This settings file is itself adopter-owned. Do not preserve template validators or schema files unless you intend to maintain them yourself.
+Use literal repository-relative file or directory paths without trailing
+slashes or globs. The `delivery` entry covers its children. The optional
+root-level `delivery-policy.json` needs its own entry here and in
+`ADOPTER_PATHS` during manual import. The updater protects the settings file
+itself. Leave `TEMPLATE_RELEASE`, `.github/template-update-status.json` and
+their parents and descendants out of the list. Preserve validators or schema
+files only if you intend to maintain them yourself.
 
-A conflict, fleet schema migration, or change to the release's deployment policy boundary produces a draft PR containing only `.github/template-update-status.json`, with the verified identities and manual-handling reasons. It imports no partial update. Follow the manual update and migration procedures above, then validate and review the result before marking the PR ready. The next run rebuilds the reserved branch from the current default branch, so copy manual work to a separate branch or disable the updater while resolving it. Never use the reserved branch for other work. Ref updates use a lease to reject concurrent changes.
+A conflict, fleet schema migration, or change to the release's deployment policy boundary produces a draft PR containing only `.github/template-update-status.json`, with the verified identities and manual-handling reasons. The report and PR name the separate reviewed deployer commit when present. If the existing PR is ready, the updater converts it to draft before pushing and stops if conversion fails. It imports no partial update. Follow the manual update and migration procedures above, then validate and review the result before marking the PR ready. The next run rebuilds the reserved branch from the current default branch, so copy manual work to a separate branch or disable the updater while resolving it. Never use the reserved branch for other work. Ref updates use a lease to reject concurrent changes.
 
 The published `v1.0.0` manifest predates the deployment policy boundary.
 The updater accepts that omission only for the verified original tag. Moving
@@ -1535,11 +1559,9 @@ Remove cache settings before selecting an engine or manager without support.
 
 ### Upgrade an image-enforced controller
 
-Use the actual integrated predecessor for each change. Remove storage-retention
-admission in an earlier integrated change and verify convergence before changing
-`engine_ref`. The evidence format has no retention capability field. Re-admit
-retention only after verifying the new engine and the dedicated daemon inventory.
-Follow the [retention admission rules](#disposable-image-and-build-cache-retention).
+Use the actual integrated predecessor. [Remove retention](#disposable-image-and-build-cache-retention)
+and verify convergence before a pin change. Evidence has no retention flag.
+Verify the new engine and dedicated daemon inventory before readmission.
 
 1. Keep engine A selected in `fleet.json` and keep its active record in
    `engine-rollout-evidence.json`. Add the reviewed engine B record to the
@@ -1584,7 +1606,10 @@ and migrated private configuration are validated and committed together:
      storage-retention admission. With remaining active reporting or network
      capabilities, first integrate next-engine evidence, then promote the
      matching active evidence with `engine_ref` in a second integrated commit.
-     Without those active capabilities, the pin change can be one commit.
+     Managed-image policy requires the same prior pending evidence even
+     without either capability. One pin-change commit suffices only if the
+     matching pending record is already integrated or the adopted policy
+     permits a direct change. Follow the promotion rules of that policy.
      Follow any separate engine-specific manager/bootstrap requirements and
      verify every deployed controller actually runs the new engine.
    - Phase 2 (new schema): once every still-deployed `active` or
@@ -1596,8 +1621,6 @@ and migrated private configuration are validated and committed together:
 
 ## Optional adopter registration, never telemetry
 
-This project collects **no telemetry** and there is no phone-home of any
-kind. If the community wants visibility into who operates a fleet, it is
-strictly optional and opt-in: an `ADOPTERS.md` pull request or a
-registration issue form on the public engine repository. Never a
-requirement, never automatic.
+The template collects no telemetry. To register voluntarily, open an
+`ADOPTERS.md` PR or registration issue in the public engine repository.
+Registration is optional and never automatic.

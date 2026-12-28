@@ -28,6 +28,7 @@ UPSTREAM_INPUTS = (
     "README.md", "AGENTS.md", "docs/LOCAL-VALIDATION.md", "docs/UPDATING.md",
     "docs/RELEASE.md", "docs/DEPLOYMENT-POLICY.md",
     "docs/MANAGED-IMAGES.md", "docs/APT-CACHE.md", "SECURITY.md",
+    "examples/docker-network-policy.json", "THIRD_PARTY_NOTICES.md",
 )
 OPTIONAL_WORKFLOWS = (".github/workflows/validate.yml", ".github/workflows/template-update.yml")
 UPSTREAM_PROBES = (
@@ -57,7 +58,7 @@ def execute_tests(tests, label: str) -> int:
     return 0 if result.wasSuccessful() else 1
 
 
-def run_tests(fixture: Path, name: str, derived: bool, candidate_tests: bytes | None) -> int:
+def run_tests(fixture: Path, repository: Path, name: str, derived: bool, candidate_tests: bytes | None) -> int:
     sys.path.insert(0, str(fixture / "scripts"))
     path = fixture / "scripts" / (name + ".py")
     trusted_bytes = path.read_bytes()
@@ -68,6 +69,7 @@ def run_tests(fixture: Path, name: str, derived: bool, candidate_tests: bytes | 
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         module.TRUSTED_FIXTURE_ROOT = ROOT
+        module.CANDIDATE_ROOT = repository
         # Supplemental rewrites must not reuse same-size, same-second bytecode.
         exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
         return list(flatten(unittest.defaultTestLoader.loadTestsFromModule(module)))
@@ -120,11 +122,14 @@ def main() -> int:
                 subprocess.run(["git", "-C", str(fixture), *command], check=True, stdout=subprocess.DEVNULL)
             # Require a normal test result even if candidate code exits zero.
             with ProcessPoolExecutor(max_workers=1, mp_context=get_context("fork")) as workers:
-                result = workers.submit(run_tests, fixture, args.test, args.derived, candidate_tests).result()
+                result = workers.submit(run_tests, fixture, repository, args.test, args.derived, candidate_tests).result()
             if type(result) is not int:
                 raise RuntimeError("invalid regression worker result")
             return result
-    except (Exception, SystemExit) as error:
+    except SystemExit as error:
+        print(f"candidate test execution failed: SystemExit({error.code!r})", file=sys.stderr)
+        return 2
+    except Exception as error:
         print("candidate test execution failed: " + str(error), file=sys.stderr)
         return 2
 

@@ -134,9 +134,7 @@ class ReleaseUpdateTests(unittest.TestCase):
             unchanged = subprocess.run(
                 [str(derived / "scripts" / "validate.sh"), "--strict"],
                 cwd=derived,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+                capture_output=True, text=True,
             )
             self.assertNotEqual(unchanged.returncode, 0)
             self.assertTrue(
@@ -213,9 +211,7 @@ class ReleaseUpdateTests(unittest.TestCase):
                     "CI_FLEET_VALIDATOR_ROOT": str(validator_root),
                     "CI_FLEET_TEMPLATE_FIXTURES": "false",
                 },
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+                capture_output=True, text=True,
             )
             self.assertEqual(validation.returncode, 0, validation.stderr)
 
@@ -235,9 +231,7 @@ class ReleaseUpdateTests(unittest.TestCase):
                     "NO_PROXY": "",
                     "no_proxy": "",
                 },
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+                capture_output=True, text=True,
             )
 
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -457,13 +451,14 @@ class ReleaseUpdateTests(unittest.TestCase):
 
     def test_published_release_evidence_preserves_historical_preparation(self) -> None:
         release_notes = (ROOT / "docs" / "RELEASE.md").read_text(encoding="utf-8")
-        for required in (
-            "0e54aaa09d0565ce103035f213953639fc068a73",
-            "cf4a4d143540e0c70e1f301061038bbf95f04398",
-            "0aed0d7e85e10050028b7d11fb12b84b3619e638",
-            "Never retarget or recreate `v1.0.0`",
+        published = release_notes.split("## Published v1.0.0 release\n", 1)[1].split("\n## ", 1)[0]
+        for identity in (
+            "- Annotated tag object: `0e54aaa09d0565ce103035f213953639fc068a73`",
+            "- Peeled template commit: `cf4a4d143540e0c70e1f301061038bbf95f04398`",
+            "- Reviewed ci-fleet commit: `0aed0d7e85e10050028b7d11fb12b84b3619e638`",
         ):
-            self.assertIn(required, release_notes)
+            self.assertIn(identity, published.splitlines())
+        self.assertIn("Never retarget or recreate `v1.0.0`", release_notes)
         for path in ("README.md", "docs/RELEASE.md", "docs/UPDATING.md"):
             document = (ROOT / path).read_text(encoding="utf-8")
             with self.subTest(path=path):
@@ -500,27 +495,12 @@ class ReleaseUpdateTests(unittest.TestCase):
             git(adopter, "fetch", "--no-tags", "template", baseline)
             git(adopter, "restore", f"--source={baseline}", "--staged", "--worktree", "--", ".", ":(exclude)fleet.json")
             (adopter / "TEMPLATE_RELEASE").write_text(f"v1.0.0 {release_oid}\n", encoding="utf-8")
-            staged_evidence = {
-                "schema_version": 1,
-                "status_reporting_engine_capabilities": {
-                    "ci-01": {
-                        "engine_ref": "1" * 40,
-                        "status_reporting_config": True,
-                        "required_status_reporting": False,
-                        "docker_network_policy_config": True,
-                    }
-                },
-            }
-            (adopter / "engine-rollout-evidence.json").write_text(
-                json.dumps(staged_evidence, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            next_evidence = json.loads(json.dumps(staged_evidence))
-            next_evidence["status_reporting_engine_capabilities"]["ci-01"]["engine_ref"] = "2" * 40
-            (adopter / "next-engine-rollout-evidence.json").write_text(
-                json.dumps(next_evidence, indent=2) + "\n",
-                encoding="utf-8",
-            )
+            for filename, ref in (("engine-rollout-evidence.json", "1" * 40),
+                                  ("next-engine-rollout-evidence.json", "2" * 40)):
+                record = {"engine_ref": ref, "status_reporting_config": True,
+                          "required_status_reporting": False, "docker_network_policy_config": True}
+                evidence = {"schema_version": 1, "status_reporting_engine_capabilities": {"ci-01": record}}
+                (adopter / filename).write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
             git(adopter, "add", ".")
             git(adopter, "commit", "-qm", "adopter state")
 

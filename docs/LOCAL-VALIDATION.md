@@ -174,6 +174,12 @@ per distinct head. For other pins it scans each distinct commit with
 `--commit` for compatibility with older engines. The report lists each commit
 once, including the selected head even for an empty range.
 
+The baseline engine at `840fb9be` scans content but lacks the case-insensitive
+`.keystore` filename rule. A file removed before the final tree can escape
+that name check. For full history coverage, independently review an engine
+scanner with the rule introduced in `16880ad08ee0c62512101e4e9ee08b4e1de40a86`.
+Changing the standalone scanner alone leaves the selected engine unchanged.
+
 The fallback covers older engine scanners. Independently review a suite pin
 whose tests trace Git inside the scanner's Git subprocess and include both
 shell and Python scripts in launcher fixtures. Older suites that rely on
@@ -181,10 +187,17 @@ inherited `GIT_TRACE` or Python-only fixtures fail against this launcher.
 
 You can extract `scripts/scan_committed_secrets.py` as a single file and run
 it with `--repository PATH --commit-range BASE..HEAD`. Supply full commit SHAs.
+Range scans require complete history, including a single head passed to
+`--commit-range`. Use `--commit SHA` to inspect just one tree in a shallow clone.
+Both options require commit objects.
 It ignores inherited Git settings, replacement refs, grafts and global or
 system configuration. It checks every path in every proposed tree through one
 Git batch reader and caches matching line numbers for up to 1,024 blob IDs
 per invocation.
+
+Git ignore rules help prevent accidental staging. The validators independently
+reject `.env.example`, `host.env` and case variants even when Git lists them.
+Keep credentials out of every file, including files with permitted names.
 
 The syntax stage lists tracked files recursively under `scripts/`. Bash parses
 each `.sh` file separately, ShellCheck checks all of them and Python compiles
@@ -202,7 +215,12 @@ inventory first. A changed test needs a new ID to run as a supplemental
 case under an older pin. Reusing an ID leaves the pinned definition in effect.
 For adopters, the public fixtures cover upstream comparisons. Candidate
 deployer metadata must still match the independently reviewed deployer.
-An absent optional workflow triggers a local availability check.
+The updated runner takes the Docker policy example and notices from upstream
+candidates and checks workflow references in the source checkout. It keeps
+private configuration out of the public fixture. The upstream probe runs the
+candidate compatibility checker separately after the trusted checker.
+Use an independently reviewed suite that includes these tests and matches
+the standalone initializer and validator digests.
 
 For paired adopter checks, read the combined stage log in the report.
 It includes the public run, candidate run and driver diagnostics after
@@ -214,7 +232,9 @@ worker. Every stage must finish with no skipped tests.
 Early platform or host-admission failures, and invalid output locations, produce
 a nonzero exit and a diagnostic on stderr without creating an output directory
 or report. After admission and output validation succeed, the new output
-directory contains `result.json` and per-check logs. Preserve the whole directory.
+directory contains `result.json` and logs for checks that opened a log file.
+A failure during checkout or stage setup can leave a failed check without
+a log or digest. Inspect the report error and preserve the whole directory.
 The report records source, original reviewed head, tree,
 base, whether prior integrated state is absent, main, engine-policy revision,
 suite revision/tree, tool versions, timestamps, results, expected skips and
@@ -294,11 +314,12 @@ Ordinary task jobs retain their five-minute ceiling.
 
 Use your available hosted allowance or paid capacity if desired. Hosted
 availability and billing never determine whether the local command can run.
-Set the flag to `false`, remove it, or delete the optional validation workflow
-to stop hosted runs. Do not delete application workflows or the separate
-updater workflow as part of this choice. Local execution remains complete when
-hosted validation is enabled, disabled again, removed, quota-blocked or
-unavailable.
+Set the flag to `false` or remove it to stop hosted runs. A candidate can
+omit `.github/workflows/validate.yml` when the trusted suite retains its
+workflow fixture and runs the local availability check. Keep the trusted
+copy until a reviewed replacement fixture exists. Keep application workflows
+and the separate updater workflow. Updater tests read its file even when
+the updater has no token and does no work.
 
 The hosted workflow runs the independently pinned suite as a developer
 convenience. Replacing the candidate's entry point cannot change that driver.
