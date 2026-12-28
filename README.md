@@ -67,8 +67,8 @@ Before starting, prepare:
 
 2. Review the logical mappings in `fleet.json`. Keep the
    `engine-rollout-evidence.json` controller map empty for the first install
-   and leave optional reporting, Docker network policy and storage retention
-   absent. Run the focused policy check before committing:
+   and omit optional reporting, observer, Docker network and storage policies.
+   Run the focused policy check before committing.
 
    ```bash
    ./scripts/validate.sh --strict

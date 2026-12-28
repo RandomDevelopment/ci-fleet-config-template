@@ -109,9 +109,12 @@ Use actual immediate predecessors throughout the migration:
 3. In a later evidence-only commit, add the target's reviewed pending records.
    Keep the entire fleet and active evidence unchanged. Every controller needs
    a matching previously integrated pending record, including controllers with
-   no optional status/network blocks. `portable_managed_image_ids`, when present
-   in active or pending evidence, must be a boolean. Source review does not
-   attest runtime activation.
+   no optional status/network blocks. Use booleans for `portable_managed_image_ids`
+   and `endpoint_observation_ui` in active or pending evidence. Both are optional.
+   Source review does not attest runtime activation. Keep `endpoint_ui`
+   absent through manager staging, image activation and
+   evidence promotion. Enable the [worker observer](UPDATING.md#worker-diagnostics)
+   in a later commit after verifying the runtime.
 4. After the repository and isolated rehearsal gates pass, pause reconciliation
    on the authorized activation targets. Integrate an image-free manager-staging
    revision changing only controller `engine_ref` values. Keep every incumbent

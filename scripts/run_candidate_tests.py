@@ -24,6 +24,7 @@ IMPLEMENTATIONS = (
     "scripts/validate-local-configuration.sh", "fleet.schema.json", "template-compatibility.json",
 )
 UPSTREAM_INPUTS = (
+    "scripts/check_selective_adopter.py", "examples/selective-v1/template-compatibility.json",
     "README.md", "AGENTS.md", "docs/LOCAL-VALIDATION.md", "docs/UPDATING.md",
     "docs/RELEASE.md", "docs/DEPLOYMENT-POLICY.md",
     "docs/MANAGED-IMAGES.md", "docs/APT-CACHE.md", "SECURITY.md",
