@@ -136,6 +136,23 @@ def verify_release(release: dict, expected: str | None = None) -> dict:
         git("update-ref", "-d", ref)
 
 
+def require_origin(repository: str) -> None:
+    if (not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository)
+            or repository.lower().endswith(("/.", "/..", ".git"))):
+        raise ValueError("GITHUB_REPOSITORY must be owner/repository")
+    if os.environ.get("GH_HOST", "github.com").lower() != "github.com":
+        raise ValueError("the updater requires GitHub CLI to use github.com")
+    expected = re.compile(
+        rb"(?:https://github\.com(?::443)?/|git@github\.com:|ssh://git@github\.com(?::22)?/)"
+        + re.escape(repository.encode()) + rb"(?:\.git)?/?\n", re.IGNORECASE,
+    )
+    # Git expands URL rewrites. Match the entire output to reject extra destinations.
+    for flags in ((), ("--push",)):
+        urls = run("git", "remote", "get-url", "--all", *flags, "origin")
+        if not expected.fullmatch(urls):
+            raise ValueError("origin must have one fetch URL and one push URL for GITHUB_REPOSITORY on github.com")
+
+
 def require_review(repository: str, base: str) -> None:
     try:
         protection = api(f"repos/{repository}/branches/{quote(base, safe='')}/protection")
@@ -273,8 +290,9 @@ def publish(repository: str, base: str, head: str, old: str | None, proposed: st
 
 def main() -> None:
     repository = os.environ["GITHUB_REPOSITORY"]
-    if repository == UPSTREAM:
+    if repository.lower() == UPSTREAM.lower():
         raise ValueError("the updater is for adopters, not the public template")
+    require_origin(repository)
     if git("status", "--porcelain"):
         raise ValueError("the updater requires a clean checkout")
     base = api(f"repos/{repository}")["default_branch"]

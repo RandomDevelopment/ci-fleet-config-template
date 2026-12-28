@@ -370,6 +370,59 @@ class UpdaterTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 updater.verify_release(notes)
 
+    def test_origin_accepts_github_https_and_ssh_for_the_same_repository(self) -> None:
+        updater.git("remote", "add", "origin", "https://github.com/Fictional/Config")
+        updater.require_origin("fictional/config")
+        for push in ("git@github.com:fictional/config.git", "ssh://git@github.com/fictional/config"):
+            with self.subTest(push=push):
+                updater.git("config", "remote.origin.pushurl", push)
+                updater.require_origin("fictional/config")
+
+    def test_invalid_github_identity_stops_before_git_or_api_calls(self) -> None:
+        for repository, host, reason in (
+            (updater.UPSTREAM.lower(), "github.com", "public template"),
+            ("fictional/..", "github.com", "GITHUB_REPOSITORY"),
+            ("fictional/config.git", "github.com", "GITHUB_REPOSITORY"),
+            ("fictional/config", "other.example", "github.com"),
+        ):
+            with self.subTest(repository=repository, host=host), \
+                    patch.dict(os.environ, {"GITHUB_REPOSITORY": repository, "GH_HOST": host}), \
+                    patch.object(updater, "run", side_effect=AssertionError), self.assertRaisesRegex(ValueError, reason):
+                updater.main()
+
+    def test_wrong_or_ambiguous_origin_stops_before_remote_access(self) -> None:
+        url = "https://github.com/fictional/config"
+        other = "https://github.com/other/config"
+        fetch, push = "remote.origin.url", "remote.origin.pushurl"
+        config = self.adopter / ".git/config"
+        initial = config.read_bytes()
+        real_run = updater.run
+
+        def local_only(*args):
+            self.assertIn(args[:2], (("git", "status"), ("git", "remote")))
+            return real_run(*args)
+
+        for settings in (
+            [(fetch, other)],
+            [(fetch, other), (push, url)],
+            [(fetch, url), (push, other)],
+            [(fetch, url), (push, url), (push, other)],
+            [(fetch, url), (fetch, other), (push, url)],
+            [(fetch, url), (f"url.{other}.insteadOf", url)],
+            [(fetch, url), (f"url.{other}.pushInsteadOf", url)],
+            [(fetch, url), (push, "https://do-not-log@github.com/fictional/config")],
+            [(fetch, url), (push, "https://github.com.example/fictional/config")],
+        ):
+            with self.subTest(settings=settings):
+                config.write_bytes(initial)
+                for key, value in settings:
+                    updater.git("config", "--add", key, value)
+                with patch.dict(os.environ, {"GITHUB_REPOSITORY": "fictional/config"}), \
+                        patch.object(updater, "run", side_effect=local_only), \
+                        self.assertRaisesRegex(ValueError, "origin") as error:
+                    updater.main()
+                self.assertNotIn("do-not-log", str(error.exception))
+
     def test_review_gate_fails_closed(self) -> None:
         protection = {"required_pull_request_reviews": {"required_approving_review_count": 1,
                        "dismiss_stale_reviews": True}, "enforce_admins": {"enabled": True},
