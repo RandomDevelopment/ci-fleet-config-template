@@ -12,13 +12,13 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE_ARGS = ("--architecture", "amd64", "--controller-image-digest", "sha256:" + "a" * 64,
               "--runner-image-digest", "sha256:" + "b" * 64)
 
 INITIAL_RELEASE_TAG_OID = "0e54aaa09d0565ce103035f213953639fc068a73"
+V110_TAG_OID = "a963f867ca5f9a968d7cb57088870e7cd8f5824e"
 
 
 def git(repository: Path, *args: str, capture: bool = False) -> str:
@@ -36,64 +36,78 @@ def configure(repository: Path) -> None:
     git(repository, "config", "user.email", "release@example.invalid")
 
 
-def verification_command() -> str:
+def import_steps(*, is_published: bool = True) -> list[str]:
     guide = (ROOT / "docs" / "UPDATING.md").read_text(encoding="utf-8")
-    command = next(block.split("```", 1)[0] for block in guide.split("```bash\n")[1:]
-                   if 'NEW_TAG_OID="$(git rev-parse refs/tmp/template-tag-check)"' in block.split("```", 1)[0])
-    command = textwrap.dedent(command)
-    return command[command.index('PRIOR_TAG_OID="'):]
+    guide = guide.split("## GitHub template repositories have no fork ancestry\n", 1)[1]
+    published, rest = guide.split("### Import an unpublished reviewed revision\n", 1)
+    unpublished, check = rest.split("### Check the committed import\n", 1)
+
+    def commands(section: str) -> list[str]:
+        return [textwrap.dedent(block.split("```", 1)[0]) for block in section.split("```bash\n")[1:]]
+
+    steps = commands(published)
+    if not is_published:
+        stage = next(block for block in steps if "TEMPLATE_BASE=" in block)
+        steps = commands(unpublished)
+        steps.insert(1, stage)
+    return [*steps, commands(check)[0]]
+
+
+def run_guide(adopter: Path, script: str, tag: str | None, baseline: str = "none") -> subprocess.CompletedProcess[str]:
+    template = adopter.parent / "template"
+    script = script.replace("https://github.com/RandomDevelopment/ci-fleet-config-template.git", "$FIXTURE_TEMPLATE")
+    script = script.replace("REPLACE_WITH_PRIOR_TEMPLATE_COMMIT", baseline)
+    script = script.replace("REPLACE_WITH_REVIEWED_TAG", tag or "")
+    if tag is None:
+        script = script.replace("REPLACE_WITH_REVIEWED_FULL_TEMPLATE_SHA", git(template, "rev-parse", "HEAD", capture=True))
+    return subprocess.run(["bash", "-c", script], cwd=adopter, capture_output=True, text=True,
+                          env={**os.environ, "FIXTURE_TEMPLATE": str(template), "GIT_ALLOW_PROTOCOL": "file"})
 
 
 def fetch_recorded_release(repository: Path, tag: str) -> subprocess.CompletedProcess[str]:
-    command = verification_command().replace("0e54aaa09d0565ce103035f213953639fc068a73", INITIAL_RELEASE_TAG_OID)
-    return subprocess.run(
-        ["bash", "-eu", "-c", command + '\necho "$NEW_TAG_OID $MERGE_SOURCE"'],
-        cwd=repository, env={**os.environ, "NEW_TAG": tag}, capture_output=True, text=True,
-    )
+    return run_guide(repository, import_steps()[0] + '\necho "$NEW_TAG_OID $MERGE_SOURCE"', tag)
 
 
 class ReleaseUpdateTests(unittest.TestCase):
-    def test_documented_first_v110_import_rejects_retargeted_tags(self) -> None:
-        published_oid = "a963f867ca5f9a968d7cb57088870e7cd8f5824e"
-        command = verification_command()
-        self.assertIn(f"PRIOR_TAG_OID={published_oid}", command)
-        with tempfile.TemporaryDirectory() as directory:
-            template = Path(directory) / "template"
-            adopter = Path(directory) / "adopter"
-            for repository in (template, adopter):
-                repository.mkdir()
-                git(repository, "init", "-q")
-                configure(repository)
-            git(template, "commit", "--allow-empty", "-qm", "published release")
-            git(template, "tag", "-a", "v1.1.0", "-m", "published release")
-            expected_oid = git(template, "rev-parse", "v1.1.0", capture=True)
-            git(adopter, "remote", "add", "template", str(template))
-            fixture_command = command.replace(published_oid, expected_oid)
-            for baseline in (None, f"v1.0.0 {INITIAL_RELEASE_TAG_OID}\n"):
-                with self.subTest(baseline=baseline):
-                    record = adopter / "TEMPLATE_RELEASE"
-                    if baseline is not None:
-                        record.write_text(baseline, encoding="utf-8")
-                    git(template, "update-ref", "refs/tags/v1.1.0", expected_oid)
-                    for rewrite in (None, "annotation", "target"):
-                        with self.subTest(rewrite=rewrite):
-                            if rewrite == "target":
-                                git(template, "commit", "--allow-empty", "-qm", "different release")
-                            if rewrite is not None:
-                                git(template, "tag", "-f", "-a", "v1.1.0", "-m", rewrite)
-                            result = subprocess.run(
-                                ["bash", "-eu", "-c", fixture_command], cwd=adopter,
-                                env={**os.environ, "NEW_TAG": "v1.1.0"}, capture_output=True, text=True,
-                            )
-                            if rewrite is None:
-                                self.assertEqual(result.returncode, 0, result.stderr)
-                            else:
-                                self.assertNotEqual(result.returncode, 0)
-                                self.assertIn("was rewritten upstream; refusing to use it", result.stderr)
-                            self.assertNotEqual(subprocess.run(
-                                ["git", "-C", str(adopter), "show-ref", "--verify", "--quiet", "refs/tmp/template-tag-check"],
-                            ).returncode, 0)
-                    self.assertEqual(record.read_text() if record.exists() else None, baseline)
+    def test_published_tags_reject_annotation_and_target_rewrites(self) -> None:
+        for tag, published_oid, baseline in (
+            ("v1.0.0", INITIAL_RELEASE_TAG_OID, None),
+            ("v1.1.0", V110_TAG_OID, None),
+            ("v1.1.0", V110_TAG_OID, f"v1.0.0 {INITIAL_RELEASE_TAG_OID}\n"),
+        ):
+            with self.subTest(tag=tag, baseline=baseline), tempfile.TemporaryDirectory() as directory:
+                template = Path(directory) / "template"
+                adopter = Path(directory) / "adopter"
+                for repository in (template, adopter):
+                    git(Path(directory), "init", "-q", str(repository))
+                    configure(repository)
+                record = adopter / "TEMPLATE_RELEASE"
+                if baseline:
+                    record.write_text(baseline)
+                    git(adopter, "add", "TEMPLATE_RELEASE")
+                    git(adopter, "commit", "-qm", "record prior release")
+                git(template, "commit", "--allow-empty", "-qm", "published release")
+                git(template, "tag", "-a", tag, "-m", "published release")
+                oid = git(template, "rev-parse", tag, capture=True)
+                original = git(template, "rev-parse", "HEAD", capture=True)
+                command = import_steps()[0].replace(published_oid, oid) + '\necho "$NEW_TAG_OID $MERGE_SOURCE"'
+                git(template, "commit", "--allow-empty", "-qm", "different release")
+                for rewrite in (None, "annotation", "target"):
+                    with self.subTest(rewrite=rewrite):
+                        if rewrite:
+                            target = original if rewrite == "annotation" else "HEAD"
+                            git(template, "tag", "-f", "-a", tag, "-m", rewrite, target)
+                            self.assertEqual(git(template, "rev-parse", tag + "^{commit}", capture=True),
+                                             git(template, "rev-parse", target, capture=True))
+                        result = run_guide(adopter, command, tag)
+                        if rewrite:
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn("was rewritten upstream; refusing to use it", result.stderr)
+                        else:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            self.assertEqual(result.stdout.strip(), f"{oid} {original}")
+                        self.assertEqual(git(adopter, "for-each-ref", "refs/tmp/template-tag-check", capture=True), "")
+                        self.assertEqual(record.read_text() if record.exists() else None, baseline)
 
     def test_new_adopter_baseline_matches_published_v110(self) -> None:
         guide = (ROOT / "docs" / "UPDATING.md").read_text(encoding="utf-8")
@@ -261,28 +275,9 @@ class ReleaseUpdateTests(unittest.TestCase):
         return adopter
 
     def import_snapshot(self, adopter: Path, template: Path, baseline: str, tag: str | None = None) -> None:
-        guide = (ROOT / "docs" / "UPDATING.md").read_text(encoding="utf-8")
-        guide = guide.split("## GitHub template repositories have no fork ancestry\n", 1)[1]
-        published, rest = guide.split("### Import an unpublished reviewed revision\n", 1)
-        unpublished, check = rest.split("### Check the committed import\n", 1)
-
-        def commands(section: str) -> list[str]:
-            return [textwrap.dedent(block.split("```", 1)[0]) for block in section.split("```bash\n")[1:]]
-
-        steps = commands(published)
         source = git(template, "rev-parse", (tag or "HEAD") + "^{commit}", capture=True)
-        if tag is None:
-            stage = next(block for block in steps if "TEMPLATE_BASE=" in block)
-            steps = commands(unpublished)
-            steps.insert(1, stage)
-        script = "\n".join([*steps, commands(check)[0]])
-        script = script.replace("https://github.com/RandomDevelopment/ci-fleet-config-template.git", "$FIXTURE_TEMPLATE")
-        script = script.replace("REPLACE_WITH_PRIOR_TEMPLATE_COMMIT", baseline)
-        script = script.replace("REPLACE_WITH_REVIEWED_TAG", tag or "")
-        script = script.replace("REPLACE_WITH_REVIEWED_FULL_TEMPLATE_SHA", source)
         base = git(adopter, "rev-parse", "HEAD", capture=True)
-        result = subprocess.run(["bash", "-e", "-c", script], cwd=adopter, capture_output=True, text=True,
-                                env={**os.environ, "FIXTURE_TEMPLATE": str(template)})
+        result = run_guide(adopter, "\n".join(import_steps(is_published=tag is not None)), tag, baseline)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         head = git(adopter, "rev-parse", "HEAD", capture=True)
         self.assertEqual(git(adopter, "rev-list", "--reverse", f"{base}..{head}", capture=True), head)
@@ -294,6 +289,128 @@ class ReleaseUpdateTests(unittest.TestCase):
                          f"chore: import reviewed template snapshot\n\nTemplate-base: {baseline}\n"
                          f"Template-commit: {source}\nTemplate-tree: {tree}")
         self.assertEqual(git(adopter, "status", "--porcelain", capture=True), "")
+
+    def assert_import_stops(self, adopter: Path, script: str, diagnostic: str,
+                            tag: str = "v1.2.0", baseline: str = "none") -> None:
+        # Copied indexes retain the original files' stat data when Git skips optional writes.
+        git(adopter, "update-index", "--refresh")
+        head = git(adopter, "rev-parse", "HEAD", capture=True)
+        record = adopter / "TEMPLATE_RELEASE"
+        before = record.read_bytes() if record.exists() else None
+        result = run_guide(adopter, script, tag, baseline)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(diagnostic, result.stderr + result.stdout)
+        self.assertEqual(git(adopter, "rev-parse", "HEAD", capture=True), head)
+        self.assertEqual(record.read_bytes() if record.exists() else None, before)
+        git(adopter, "diff", "--cached", "--exit-code", head, "--", "TEMPLATE_RELEASE")
+        self.assertEqual(git(adopter, "for-each-ref", "refs/tmp/template-tag-check", capture=True), "")
+
+    def test_published_import_requires_a_direct_annotation_with_the_requested_name(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            template = self.create_template(root, "template release")
+            adopter = self.create_adopter(root, template, "legacy")
+            git(adopter, "add", ".")
+            git(adopter, "commit", "-qm", "adopter state")
+            git(template, "tag", "-a", "other", "-m", "other release")
+            git(template, "tag", "v1.2.0")
+            git(template, "update-ref", "refs/tags/v1.3.0", "other")
+            git(template, "tag", "-a", "v1.4.0", "-m", "nested", "other")
+            for tag in ("v1.2.0", "v1.3.0", "v1.4.0"):
+                with self.subTest(tag=tag):
+                    self.assert_import_stops(adopter, "\n".join(import_steps()), "pointing directly to a commit", tag)
+
+    def test_published_import_stops_on_git_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            template = self.create_template(root, "template release")
+            git(template, "tag", "-a", "v1.2.0", "-m", "template release")
+            adopter = self.create_adopter(root, template, "fictional")
+            shutil.copy2(template / "engine-rollout-evidence.json", adopter)
+            git(adopter, "add", ".")
+            git(adopter, "commit", "-qm", "adopter state")
+            command = textwrap.dedent("""
+                exec 3>&2
+                git() {
+                  if [[ "$*" == $failure ]]; then
+                    echo "forced failure: $*" >&3
+                    return 1
+                  fi
+                  command git "$@"
+                }
+            """) + "\n".join(import_steps())
+            for index, failure in enumerate((
+                "status --porcelain", "fetch *", "rev-parse refs/tmp/template-tag-check", "merge-recursive *",
+                "restore * -- fleet.json", "cat-file -e *:engine-rollout-evidence.json",
+                "restore * -- engine-rollout-evidence.json", "status --short",
+                "diff --cached --exit-code * -- fleet.json *", "add TEMPLATE_RELEASE", "commit *",
+            )):
+                with self.subTest(failure=failure):
+                    trial = shutil.copytree(adopter, root / f"trial-{index}")
+                    self.assert_import_stops(trial, f"failure='{failure}'\n" + command, "forced failure")
+
+    def test_published_import_checks_staged_evidence_and_strict_validation_before_recording(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            template = self.create_template(root, "template release")
+            git(template, "tag", "-a", "v1.2.0", "-m", "template release")
+            adopter = self.create_adopter(root, template, "legacy")
+            git(adopter, "add", ".")
+            git(adopter, "commit", "-qm", "adopter state")
+            steps = import_steps()
+            restore = next(i for i, step in enumerate(steps) if "git restore" in step and "fleet.json" in step)
+            edited = steps.copy()
+            edited.insert(restore + 1, "echo >> engine-rollout-evidence.json\ngit add engine-rollout-evidence.json")
+            self.assert_import_stops(shutil.copytree(adopter, root / "edited"), "\n".join(edited),
+                                     "diff --git a/engine-rollout-evidence.json")
+            self.import_snapshot(adopter, template, "none", "v1.2.0")
+            baseline = git(template, "rev-parse", "HEAD", capture=True)
+            git(template, "commit", "--allow-empty", "-qm", "new release")
+            git(template, "tag", "-a", "v1.3.0", "-m", "new release")
+            for case, error, diagnostic in (
+                ("locked", 'if [[ $1 == add ]]; then touch .git/index.lock; fi', "index.lock"),
+                ("lookup", '''if [[ "$*" == "rev-parse --verify FETCH_HEAD^{commit}" ]]; then
+                                  command git "$@"
+                                  echo "lookup failed" >&2
+                                  return 1
+                              fi''', "lookup failed"),
+            ):
+                with self.subTest(case=case):
+                    script = f'git() {{\n{error}\ncommand git "$@"\n}}\n' + "\n".join(steps)
+                    self.assert_import_stops(shutil.copytree(adopter, root / case), script, diagnostic, "v1.3.0", baseline)
+            rejected = shutil.copytree(adopter, root / "rejected")
+            hook = rejected / ".git/hooks/pre-commit"
+            hook.write_text("#!/bin/sh\necho 'commit refused' >&2\nexit 1\n")
+            hook.chmod(0o755)
+            self.assert_import_stops(rejected, "\n".join(steps), "commit refused", "v1.3.0", baseline)
+            shutil.copy2(template / "fleet.json", adopter)
+            git(adopter, "commit", "-qam", "uninitialized fleet")
+            self.assert_import_stops(adopter, "\n".join(steps), "replace the example organization", "v1.3.0", baseline)
+
+    def test_published_import_requires_increasing_versions_and_preserves_prior_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            template = self.create_template(root, "template release")
+            git(template, "tag", "-a", "v1.9.0", "-m", "template release")
+            first = git(template, "rev-parse", "HEAD", capture=True)
+            oid = git(template, "rev-parse", "v1.9.0", capture=True)
+            adopter = self.create_adopter(root, template, "fictional")
+            git(adopter, "add", ".")
+            git(adopter, "commit", "-qm", "adopter state")
+            self.import_snapshot(adopter, template, "none", "v1.9.0")
+            record = adopter / "TEMPLATE_RELEASE"
+            prior = f"v1.9.0 {oid}".encode()
+            record.write_bytes(prior)
+            git(adopter, "commit", "-qam", "omit final newline")
+            git(template, "commit", "--allow-empty", "-qm", "next release")
+            git(template, "tag", "-a", "v1.10.0", "-m", "next release")
+            new_oid = git(template, "rev-parse", "v1.10.0", capture=True)
+            self.import_snapshot(adopter, template, first, "v1.10.0")
+            self.assertEqual(record.read_bytes(), prior + f"\nv1.10.0 {new_oid}\n".encode())
+            for tag in ("v1.10.0", "v1.9.0"):
+                with self.subTest(tag=tag):
+                    self.assert_import_stops(adopter, "\n".join(import_steps()), "strictly increasing", tag, first)
+                    self.assertEqual(git(adopter, "status", "--porcelain", capture=True), "")
 
     def test_first_release_then_unpublished_snapshot_preserves_local_edits(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -369,37 +486,6 @@ class ReleaseUpdateTests(unittest.TestCase):
             "   fi",
             guide,
         )
-
-    def test_first_import_verifies_published_initial_tag_without_record(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            template = Path(directory) / "template"
-            adopter = Path(directory) / "adopter"
-            template.mkdir()
-            git(template, "init", "-q")
-            configure(template)
-            git(template, "commit", "--allow-empty", "-qm", "initial release")
-            git(template, "tag", "-a", "v1.0.0", "-m", "published initial release")
-            published_oid = git(template, "rev-parse", "v1.0.0", capture=True)
-            published_commit = git(template, "rev-parse", "v1.0.0^{commit}", capture=True)
-            adopter.mkdir()
-            git(adopter, "init", "-q")
-            git(adopter, "remote", "add", "template", str(template))
-
-            with patch(__name__ + ".INITIAL_RELEASE_TAG_OID", published_oid):
-                initial = fetch_recorded_release(adopter, "v1.0.0")
-                self.assertEqual(initial.returncode, 0, initial.stderr)
-                self.assertEqual(initial.stdout.strip(), f"{published_oid} {published_commit}")
-                git(template, "tag", "-f", "-a", "v1.0.0", "-m", "rewritten initial release")
-                rewritten = fetch_recorded_release(adopter, "v1.0.0")
-                self.assertNotEqual(rewritten.returncode, 0)
-                self.assertIn("was rewritten upstream; refusing to use it", rewritten.stderr)
-            self.assertFalse((adopter / "TEMPLATE_RELEASE").exists())
-            temporary_ref = subprocess.run(
-                ["git", "-C", str(adopter), "rev-parse", "--verify", "refs/tmp/template-tag-check"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            self.assertNotEqual(temporary_ref.returncode, 0)
 
     def test_published_snapshot_preserves_config_and_detects_rewrite(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
