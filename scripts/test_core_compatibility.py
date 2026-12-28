@@ -8,6 +8,7 @@ from functools import cache
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,8 @@ STANDALONE_FILES = {
     "docs/UPDATING.md",
     "engine-rollout-evidence.json",
     "examples/docker-network-policy.json",
+    "examples/selective-v1/template-compatibility.json",
+    "scripts/check_selective_adopter.py",
     "examples/multi-host/fleet.json",
     "fleet.json",
     "fleet.schema.json",
@@ -86,15 +89,15 @@ ALLOWED_STANDALONE_HASHES = {
         "3fffaa1b988077f7995b0c2ff9691af971ac042c870ebfbf6656b24c20c05593",
     ),
     "fleet.schema.json": (
-        "7eb412024675f976004b4b85df7eb545cabf66c0479813fbc097db85af6f2451",
+        "929173ab5d45baa25f1ef206cb1325ae338c5c0e1ad2d6b249bab08eb9be304b",
         "dbcddbb04abf6e209fa86baf5475cdae81cac0a4a5d95ad300d978c3a86e99d3",
     ),
     "scripts/init.py": (
-        "d2b583fb84434dcf2faae0b429d13c1be66bfd010e922ef7fe1f2d1dd610c9b8",
+        "e030ab56cc40b491a404e6e9858cd82a6ef6dd820d180081fcfb2a9bb1787588",
         "cae2c34239fe1d40218107072ce91ca1f3c0f23c841e8e9845150edb51fc859a",
     ),
     "scripts/validate.py": (
-        "03054389394c2cfde9a41aeffe0e5635df22872fd1b2a83b7f673ef91e4c0652",
+        "715ddbd130bb5c7112e29079838ee624ae5d68409646a9fefee73d877eb801a1",
         "bc2398b470625939b6228146b3ad2bae768244d58b1b7e2c47e4be2764a54ca9",
     ),
 }
@@ -142,8 +145,7 @@ def prepare_compatibility_inputs(root: Path) -> tuple[Path, Path]:
 
 def normalized_config(raw: bytes) -> dict:
     value = json.loads(raw)
-    # Intentional standalone difference: issue #12 preserves the older reviewed
-    # example engine pin. Every other embedded configuration value must match.
+    # Compare configuration values independently of each repository's engine pin.
     for controller in value["controllers"].values():
         controller.pop("engine_ref", None)
     return value
@@ -196,42 +198,55 @@ def is_upstream_repository(root: Path) -> bool:
 
 
 class UpstreamRepositoryTests(unittest.TestCase):
-    def test_compatibility_corpus_downloads_once_and_keeps_corruption_local(self) -> None:
-        inputs = {relative: ("reviewed " + relative).encode() for relative in (*EXACT_FILES, *CONFIG_FILES)}
-        deployer_inputs = {relative: ("deployer " + relative).encode() for relative in DEPLOYER_CORE_HASHES}
-        hashes = {relative: ("unused", hashlib.sha256(raw).hexdigest()) for relative, raw in inputs.items()}
-        deployer_hashes = {relative: hashlib.sha256(raw).hexdigest() for relative, raw in deployer_inputs.items()}
+    def downloads(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch(__name__ + ".ROOT", root))
+        inputs = {path: ("reviewed " + path).encode() for path in (*EXACT_FILES, *CONFIG_FILES)}
+        equal = "engine-rollout-evidence.json"
+        (root / equal).write_bytes(inputs[equal])
+        deployer = {path: ("deployer " + path).encode() for path in DEPLOYER_CORE_HASHES}
+        hashes = {path: ("unused", hashlib.sha256(raw).hexdigest()) for path, raw in inputs.items() if path != equal}
+        deployer_hashes = {path: hashlib.sha256(raw).hexdigest() for path, raw in deployer.items()}
+        self.enterContext(patch.dict(ALLOWED_STANDALONE_HASHES, hashes, clear=True))
+        self.enterContext(patch.dict(DEPLOYER_CORE_HASHES, deployer_hashes, clear=True))
+
         def download(url, timeout):
             self.assertEqual(timeout, 30)
             prefix = f"https://raw.githubusercontent.com/RandomDevelopment/ci-fleet/{CORE_COMMIT}/{CORE_PREFIX}/"
             deployer_prefix = f"https://raw.githubusercontent.com/RandomDevelopment/ci-fleet/{DEPLOYER_CORE_COMMIT}/"
             return io.BytesIO(inputs[url.removeprefix(prefix)] if url.startswith(prefix)
-                              else deployer_inputs[url.removeprefix(deployer_prefix)])
+                              else deployer[url.removeprefix(deployer_prefix)])
         downloaded_core_bytes.cache_clear()
         self.addCleanup(downloaded_core_bytes.cache_clear)
-        with tempfile.TemporaryDirectory() as temporary, \
-                patch.dict(ALLOWED_STANDALONE_HASHES, hashes, clear=True), \
-                patch.dict(DEPLOYER_CORE_HASHES, deployer_hashes, clear=True), \
-                patch("urllib.request.urlopen", side_effect=download) as fetch:
-            core, deployer = prepare_compatibility_inputs(Path(temporary))
-            for relative, expected in inputs.items():
-                self.assertEqual(core_bytes(relative, None), expected)
-                self.assertEqual(core_bytes(relative, core), expected)
-            for relative, expected in deployer_inputs.items():
-                self.assertEqual((deployer / relative).read_bytes(), expected)
-            self.assertEqual(fetch.call_count, len(inputs) + len(deployer_inputs))
-            corrupt = Path(temporary) / "corrupt.py"
-            corrupt.write_bytes(core_bytes("scripts/validate.py", core) + b"corrupt")
-            self.assertEqual(core_bytes("scripts/validate.py", core), inputs["scripts/validate.py"])
-            self.assertNotEqual(corrupt.read_bytes(), core_bytes("scripts/validate.py", core))
+        fetch = self.enterContext(patch("urllib.request.urlopen", side_effect=download))
+        return inputs, deployer, fetch
+
+    def test_compatibility_corpus_downloads_once_and_keeps_corruption_local(self) -> None:
+        inputs, deployer_inputs, fetch = self.downloads()
+        core, deployer = prepare_compatibility_inputs(ROOT)
+        for relative, expected in inputs.items():
+            self.assertEqual(core_bytes(relative, None), expected)
+            self.assertEqual(core_bytes(relative, core), expected)
+        for relative, expected in deployer_inputs.items():
+            self.assertEqual((deployer / relative).read_bytes(), expected)
+        self.assertEqual(fetch.call_count, len(inputs) + len(deployer_inputs))
+        relative = "scripts/validate.py"
+        (core / relative).write_bytes(b"corrupt")
+        self.assertEqual(core_bytes(relative, core), b"corrupt")
+        self.assertEqual(core_bytes(relative, None), inputs[relative])
+        self.assertEqual(fetch.call_count, len(inputs) + len(deployer_inputs))
 
     def test_compatibility_inputs_reject_corrupt_downloads(self) -> None:
-        downloaded_core_bytes.cache_clear()
-        self.addCleanup(downloaded_core_bytes.cache_clear)
-        with tempfile.TemporaryDirectory() as temporary, \
-                patch("urllib.request.urlopen", side_effect=lambda *args, **kwargs: io.BytesIO(b"corrupt")):
-            with self.assertRaisesRegex(RuntimeError, "reviewed core bytes differ"):
-                prepare_compatibility_inputs(Path(temporary))
+        inputs, deployer, _ = self.downloads()
+        for records, path, error in (
+            (inputs, "engine-rollout-evidence.json", "reviewed core bytes differ"),
+            (inputs, "scripts/validate.py", "reviewed core bytes differ"),
+            (deployer, "scripts/install-deployer.sh", "reviewed deployer core bytes differ"),
+        ):
+            downloaded_core_bytes.cache_clear()
+            with self.subTest(path=path), patch.dict(records, {path: b"corrupt"}):
+                with self.assertRaisesRegex(RuntimeError, f"{path}: {error}"):
+                    prepare_compatibility_inputs(ROOT)
 
     def assert_origin_identity(self, origin: str, expected: bool) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -263,6 +278,17 @@ class UpstreamRepositoryTests(unittest.TestCase):
 
 
 def verify_pinned_consumer_staging(core_root: Path | None) -> None:
+    def check(command, scenario, expected_error=None, *, env=None):
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        if expected_error is None:
+            if not result.returncode:
+                return
+        elif (result.returncode == 1 and expected_error in result.stderr
+              and not any(error in result.stderr for error in
+                          ("file not found", "cannot read JSON", "invalid JSON", "symlinked JSON", "Traceback"))):
+            return
+        raise RuntimeError(f"{scenario}: expected {expected_error or 'success'}, got {result.returncode}: {result.stderr}")
+
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         pinned = root / "pinned"
@@ -271,14 +297,9 @@ def verify_pinned_consumer_staging(core_root: Path | None) -> None:
         (pinned / "fleet.schema.json").write_bytes(core_bytes("fleet.schema.json", core_root))
         example_ref = json.loads((ROOT / "template-compatibility.json").read_text())["example_engine"]["commit"]
         initialized_path = root / "initialized.json"
-        initialized = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
-             "--organization", "compatibility-org", "--project", "example-app",
-             "--engine-ref", example_ref, "--output", str(initialized_path)],
-            capture_output=True, text=True,
-        )
-        if initialized.returncode:
-            raise RuntimeError(f"standalone initializer failed: {initialized.stderr}")
+        check([sys.executable, str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
+               "--organization", "compatibility-org", "--project", "example-app",
+               "--engine-ref", example_ref, "--output", str(initialized_path)], "standalone initializer")
         initialized_controller = next(iter(json.loads(initialized_path.read_text())["controllers"].values()))
         if initialized_controller["engine_ref"] != example_ref or any(
             field in initialized_controller
@@ -320,14 +341,10 @@ def verify_pinned_consumer_staging(core_root: Path | None) -> None:
             config_path = root / "unsupported-policy.json"
             config_path.write_text(json.dumps(candidate), encoding="utf-8")
             for validator_root in (pinned, ROOT):
-                result = subprocess.run(
-                    [sys.executable, str(validator_root / "scripts" / "validate.py"),
-                     "--config", str(config_path), "--skip-path-scan"],
-                    capture_output=True, text=True,
-                )
                 expected = "must equal deployment" if key == "role" else f"unknown keys: {key}"
-                if result.returncode != 1 or expected not in result.stderr:
-                    raise RuntimeError(f"{validator_root}: unsupported {section}.{key} did not fail closed: {result.stderr}")
+                check([sys.executable, str(validator_root / "scripts" / "validate.py"),
+                       "--config", str(config_path), "--skip-path-scan"],
+                      f"{validator_root}: unsupported {section}.{key}", expected)
         controller_name, controller = next(iter(previous["controllers"].items()))
         previous["managed_images"] = {
             ref: {"amd64": {"controller": "sha256:" + "a" * 64, "runner": "sha256:" + "b" * 64}}
@@ -344,19 +361,12 @@ def verify_pinned_consumer_staging(core_root: Path | None) -> None:
         promoted = json.loads(json.dumps(previous))
         promoted["controllers"][controller_name]["engine_ref"] = "2" * 40
 
-        def evidence(engine_ref: str) -> dict:
-            return {
-                "schema_version": 1,
-                "status_reporting_engine_capabilities": {
-                    controller_name: {
-                        "engine_ref": engine_ref,
-                        "status_reporting_config": False,
-                        "required_status_reporting": False,
-                        "docker_network_policy_config": True,
-                        "docker_default_bridge_cidr_config": True,
-                    }
-                },
-            }
+        def evidence(engine_ref: str, *, bridge=True) -> dict:
+            record = {"engine_ref": engine_ref, "status_reporting_config": False,
+                      "required_status_reporting": False, "docker_network_policy_config": True}
+            if bridge:
+                record["docker_default_bridge_cidr_config"] = True
+            return {"schema_version": 1, "status_reporting_engine_capabilities": {controller_name: record}}
 
         paths = {
             "previous.json": previous,
@@ -371,38 +381,64 @@ def verify_pinned_consumer_staging(core_root: Path | None) -> None:
         tree_paths.write_bytes(
             b"fleet.json\0engine-rollout-evidence.json\0next-engine-rollout-evidence.json\0"
         )
-        pinned_result = subprocess.run(
-            [
-                sys.executable,
-                str(pinned / "scripts" / "validate.py"),
-                "--config", str(root / "previous.json"),
-                "--strict",
-                "--tree-paths", str(tree_paths),
-                "--rollout-evidence", str(root / "active-evidence.json"),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        if pinned_result.returncode:
-            raise RuntimeError(f"pinned core validator rejected sidecar staging: {pinned_result.stderr}")
+        check([sys.executable, str(pinned / "scripts" / "validate.py"),
+               "--config", str(root / "previous.json"), "--strict", "--tree-paths", str(tree_paths),
+               "--rollout-evidence", str(root / "active-evidence.json")], "pinned core sidecar staging")
+
+        source = root / "adopter"
+        example = source / "examples/multi-host"
+        example.mkdir(parents=True)
+        (example / "fleet.json").write_bytes((ROOT / "examples/multi-host/fleet.json").read_bytes())
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(source), *args], text=True).strip()
+
+        def checkpoint():
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "test: stage evidence")
+            return git("rev-parse", "HEAD")
+
+        def check_adapter(base, expected_error=None):
+            for validator_root in (pinned, ROOT):
+                check(["bash", str(ROOT / "scripts/validate-local-configuration.sh")],
+                      f"{validator_root} adapter rollout", expected_error,
+                      env={**os.environ, "CI_FLEET_VALIDATION_ROOT": str(source), "CI_FLEET_VALIDATION_BASE": base,
+                           "CI_FLEET_VALIDATOR_ROOT": str(validator_root), "CI_FLEET_TEMPLATE_FIXTURES": "false",
+                           "CI_FLEET_CONFIG_ONLY": "true", "CI_FLEET_INITIALIZER_ONLY": "false",
+                           "CI_FLEET_STATIC_ENGINE_POLICY": str(validator_root == pinned).lower()})
+
+        git("init", "-q")
+        fleet = source / "fleet.json"
+        active = source / "engine-rollout-evidence.json"
+        pending = source / "next-engine-rollout-evidence.json"
+        fleet.write_text(json.dumps(previous))
+        active.write_text(json.dumps(evidence("1" * 40)))
+        unstaged = checkpoint()
+        check_adapter(unstaged)
+        pending.symlink_to(json.dumps(evidence("2" * 40)))
+        check_adapter(unstaged, "next-engine-rollout-evidence.json must be a regular file")
+        symlink = checkpoint()
+        pending.unlink()
+        check_adapter(symlink, "previous next-engine-rollout-evidence.json must be a regular file")
+        pending.write_text(json.dumps(evidence("2" * 40)))
+        staged = checkpoint()
+        check_adapter(unstaged)
+        pending.write_text(json.dumps(evidence("1" * 40)))
+        check_adapter(unstaged, "must differ from the current controller engine_ref")
+        pending.unlink()
+        fleet.write_text(json.dumps(promoted))
+        active.write_text(json.dumps(evidence("2" * 40)))
+        checkpoint()
+        check_adapter(staged)
+        check_adapter(unstaged, "requires promotion of the matching managed-image engine evidence")
 
         validator = [sys.executable, str(ROOT / "scripts" / "validate.py"), "--skip-path-scan"]
-        staging = subprocess.run(
-            [
-                *validator,
-                "--config", str(root / "previous.json"),
-                "--previous-config", str(root / "previous.json"),
-                "--rollout-evidence", str(root / "active-evidence.json"),
-                "--previous-rollout-evidence", str(root / "active-evidence.json"),
-                "--next-engine-rollout-evidence", str(root / "next-engine-rollout-evidence.json"),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        if staging.returncode:
-            raise RuntimeError(f"standalone validator rejected sidecar staging: {staging.stderr}")
+        check([*validator, "--config", str(root / "previous.json"),
+               "--previous-config", str(root / "previous.json"),
+               "--rollout-evidence", str(root / "active-evidence.json"),
+               "--previous-rollout-evidence", str(root / "active-evidence.json"),
+               "--next-engine-rollout-evidence", str(root / "next-engine-rollout-evidence.json")],
+              "standalone sidecar staging")
         promotion_command = [
             *validator,
             "--config", str(root / "promoted.json"),
@@ -410,51 +446,18 @@ def verify_pinned_consumer_staging(core_root: Path | None) -> None:
             "--rollout-evidence", str(root / "promoted-evidence.json"),
             "--previous-rollout-evidence", str(root / "active-evidence.json"),
         ]
-        promotion = subprocess.run(
-            [
-                *promotion_command,
-                "--previous-next-engine-rollout-evidence",
-                str(root / "next-engine-rollout-evidence.json"),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        if promotion.returncode:
-            raise RuntimeError(f"standalone validator rejected staged promotion: {promotion.stderr}")
-        missing_sidecar = subprocess.run(
-            promotion_command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        if missing_sidecar.returncode == 0 or "previous integrated sidecar" not in missing_sidecar.stderr:
-            raise RuntimeError("standalone validator accepted promotion without prior sidecar evidence")
+        prior = "--previous-next-engine-rollout-evidence"
+        check([*promotion_command, prior, str(root / "next-engine-rollout-evidence.json")], "staged promotion")
+        check(promotion_command, "promotion without prior sidecar", "previous integrated sidecar")
 
-        incomplete_sidecar = evidence("2" * 40)
-        incomplete_sidecar["status_reporting_engine_capabilities"][controller_name].pop(
-            "docker_default_bridge_cidr_config"
-        )
-        (root / "incomplete-sidecar.json").write_text(json.dumps(incomplete_sidecar), encoding="utf-8")
-        missing_bridge = subprocess.run(
-            [*promotion_command, "--previous-next-engine-rollout-evidence", str(root / "incomplete-sidecar.json")],
-            capture_output=True, text=True,
-        )
-        if missing_bridge.returncode == 0 or "default bridge CIDR capability" not in missing_bridge.stderr:
-            raise RuntimeError("standalone validator accepted bridge promotion without prior bridge capability")
-
-        incomplete_active = evidence("1" * 40)
-        incomplete_active["status_reporting_engine_capabilities"][controller_name].pop(
-            "docker_default_bridge_cidr_config"
-        )
-        (root / "incomplete-active.json").write_text(json.dumps(incomplete_active), encoding="utf-8")
-        missing_active_bridge = subprocess.run(
-            [*validator, "--config", str(root / "previous.json"),
-             "--rollout-evidence", str(root / "incomplete-active.json")],
-            capture_output=True, text=True,
-        )
-        if missing_active_bridge.returncode == 0 or "default bridge CIDR capability" not in missing_active_bridge.stderr:
-            raise RuntimeError("standalone validator accepted an active bridge without bridge capability evidence")
+        incomplete_sidecar = root / "incomplete-sidecar.json"
+        incomplete_sidecar.write_text(json.dumps(evidence("2" * 40, bridge=False)), encoding="utf-8")
+        check([*promotion_command, prior, str(incomplete_sidecar)],
+              "promotion without prior bridge capability", "default bridge CIDR capability")
+        incomplete_active = root / "incomplete-active.json"
+        incomplete_active.write_text(json.dumps(evidence("1" * 40, bridge=False)), encoding="utf-8")
+        check([*validator, "--config", str(root / "previous.json"), "--rollout-evidence", str(incomplete_active)],
+              "active bridge without capability", "default bridge CIDR capability")
 
         for validator_root in (pinned, ROOT):
             command = [sys.executable, str(validator_root / "scripts" / "validate.py"),
@@ -469,34 +472,18 @@ def verify_pinned_consumer_staging(core_root: Path | None) -> None:
                 candidate = json.loads(json.dumps(previous))
                 candidate["controllers"][controller_name]["docker_storage_retention"] = retention
                 (root / "candidate.json").write_text(json.dumps(candidate), encoding="utf-8")
-                result = subprocess.run(command, capture_output=True, text=True)
-                if expected_error is None:
-                    if result.returncode:
-                        raise RuntimeError(f"{validator_root}: rejected exclusive-daemon retention: {result.stderr}")
-                elif result.returncode != 1 or expected_error not in result.stderr:
-                    raise RuntimeError(f"{validator_root}: unsafe retention did not fail closed: {result.stderr}")
+                check(command, f"{validator_root}: exclusive-daemon retention {retention}", expected_error)
 
             before_bridge = json.loads(json.dumps(previous))
             before_bridge["controllers"][controller_name]["docker_network_policy"].pop("default_bridge_cidr")
             (root / "before-bridge.json").write_text(json.dumps(before_bridge), encoding="utf-8")
             (root / "candidate.json").write_text(json.dumps(previous), encoding="utf-8")
             for staged, expected_error in ((False, "previous integrated state"), (True, None)):
-                prior_evidence = evidence("1" * 40)
-                if not staged:
-                    prior_evidence["status_reporting_engine_capabilities"][controller_name].pop(
-                        "docker_default_bridge_cidr_config"
-                    )
+                prior_evidence = evidence("1" * 40, bridge=staged)
                 (root / "prior-bridge-evidence.json").write_text(json.dumps(prior_evidence), encoding="utf-8")
-                result = subprocess.run(
-                    [*command, "--previous-config", str(root / "before-bridge.json"),
-                     "--previous-rollout-evidence", str(root / "prior-bridge-evidence.json")],
-                    capture_output=True, text=True,
-                )
-                if expected_error is None:
-                    if result.returncode:
-                        raise RuntimeError(f"{validator_root}: rejected staged bridge introduction: {result.stderr}")
-                elif result.returncode != 1 or expected_error not in result.stderr:
-                    raise RuntimeError(f"{validator_root}: unstaged bridge did not fail closed: {result.stderr}")
+                check([*command, "--previous-config", str(root / "before-bridge.json"),
+                       "--previous-rollout-evidence", str(root / "prior-bridge-evidence.json")],
+                      f"{validator_root}: bridge introduction staged={staged}", expected_error)
 
 
 def main() -> int:
@@ -512,7 +499,7 @@ def main() -> int:
         return 1
     try:
         verify_deployer_contract(args.standalone_root, args.deployer_core_root)
-    except (RuntimeError, OSError, ValueError, KeyError) as error:
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
     print(f"OK: external staging-deployer contract pinned to {DEPLOYER_CORE_COMMIT}")
@@ -536,38 +523,30 @@ def main() -> int:
             f"missing={sorted(STANDALONE_FILES - optional_files - actual_files)} "
             f"unexpected={sorted(actual_files - STANDALONE_FILES)}"
         )
-    for relative in EXACT_FILES:
-        standalone = (args.standalone_root / relative).read_bytes()
-        embedded = core_bytes(relative, args.core_root)
-        if standalone != embedded:
-            digest = hashlib.sha256(standalone).hexdigest()
-            allowed = ALLOWED_STANDALONE_HASHES.get(relative)
-            if allowed and allowed[0] == digest:
-                core_digest = hashlib.sha256(embedded).hexdigest()
-                if allowed[1] == core_digest:
-                    used_allowlist.add(relative)
-                else:
-                    errors.append(f"{relative}: reviewed core bytes differ; core sha256={core_digest}")
+    for relative in (*EXACT_FILES, *CONFIG_FILES):
+        try:
+            standalone = (args.standalone_root / relative).read_bytes()
+            embedded = core_bytes(relative, args.core_root)
+            if relative in CONFIG_FILES:
+                if normalized_config(standalone) == normalized_config(embedded):
+                    continue
+                difference = "differs beyond the example engine_ref"
+            elif standalone == embedded:
+                continue
             else:
-                errors.append(f"{relative}: differs from ci-fleet {CORE_COMMIT}; standalone sha256={digest}")
-    for relative in CONFIG_FILES:
-        standalone_raw = (args.standalone_root / relative).read_bytes()
-        standalone = normalized_config(standalone_raw)
-        embedded_raw = core_bytes(relative, args.core_root)
-        embedded = normalized_config(embedded_raw)
-        if standalone != embedded:
-            digest = hashlib.sha256(standalone_raw).hexdigest()
-            allowed = ALLOWED_STANDALONE_HASHES.get(relative)
-            if allowed and allowed[0] == digest:
-                core_digest = hashlib.sha256(embedded_raw).hexdigest()
-                if allowed[1] == core_digest:
-                    used_allowlist.add(relative)
-                else:
-                    errors.append(f"{relative}: reviewed core bytes differ; core sha256={core_digest}")
-            else:
-                errors.append(
-                    f"{relative}: differs beyond the example engine_ref; standalone sha256={digest}"
-                )
+                difference = f"differs from ci-fleet {CORE_COMMIT}"
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            errors.append(f"{relative}: cannot compare inputs: {error}")
+            continue
+        digest = hashlib.sha256(standalone).hexdigest()
+        core_digest = hashlib.sha256(embedded).hexdigest()
+        allowed = ALLOWED_STANDALONE_HASHES.get(relative)
+        if not allowed or allowed[0] != digest:
+            errors.append(f"{relative}: {difference}; standalone sha256={digest}")
+        elif allowed[1] != core_digest:
+            errors.append(f"{relative}: reviewed core bytes differ; core sha256={core_digest}")
+        else:
+            used_allowlist.add(relative)
     unused_allowlist = sorted(ALLOWED_STANDALONE_HASHES.keys() - used_allowlist)
     if unused_allowlist:
         errors.append(f"unused standalone hash allowlist entries: {unused_allowlist}")
@@ -577,7 +556,7 @@ def main() -> int:
         return 1
     try:
         verify_pinned_consumer_staging(args.core_root)
-    except (RuntimeError, OSError, ValueError, KeyError) as error:
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
     print(f"OK: standalone contract matches embedded template at {CORE_COMMIT}")

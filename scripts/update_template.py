@@ -23,6 +23,9 @@ OID = re.compile(r"[0-9a-f]{40}\Z")
 
 
 def run(*args: str, input: bytes | None = None, env: dict | None = None) -> bytes:
+    if args[0] == "gh":
+        # Without GH_HOST, gh can default to the only saved Enterprise host.
+        env = {**(os.environ if env is None else env), "GH_HOST": "github.com"}
     result = subprocess.run(args, input=input, capture_output=True, env=env, timeout=45)
     if result.returncode:
         # Do not echo command output: an authentication failure may contain credentials.
@@ -45,20 +48,32 @@ def version(tag: str) -> tuple[int, ...]:
     return tuple(map(int, match.groups()))
 
 
+def check_published_oid(tag: str, oid: str) -> None:
+    published = {"v1.0.0": INITIAL_OID, "v1.1.0": "a963f867ca5f9a968d7cb57088870e7cd8f5824e"}
+    if tag in published and oid != published[tag]:
+        raise ValueError(f"{tag} was rewritten and differs from its published tag object ID")
+
+
 def records(raw: str) -> dict[str, str]:
     result = {}
     previous = (-1, -1, -1)
-    for line in raw.splitlines():
-        tag, oid = line.split()
+    for number, line in enumerate(raw.splitlines(), 1):
+        fields = line.split()
+        if len(fields) != 2:
+            raise ValueError(f"TEMPLATE_RELEASE line {number} must contain one tag and its object ID")
+        tag, oid = fields
         if version(tag) <= previous or not OID.fullmatch(oid):
             raise ValueError("TEMPLATE_RELEASE must contain increasing tags and full tag object IDs")
-        if tag == "v1.0.0" and oid != INITIAL_OID:
-            raise ValueError("v1.0.0 differs from its published tag object ID")
+        check_published_oid(tag, oid)
         previous = version(tag)
         result[tag] = oid
     if not result:
         raise ValueError("record the reviewed starting release in TEMPLATE_RELEASE first")
     return result
+
+
+def release_records(ref: str) -> dict[str, str]:
+    return records(run("git", "cat-file", "blob", f"{ref}:TEMPLATE_RELEASE").decode())
 
 
 def tree(ref: str) -> dict[str, tuple[str, str]]:
@@ -97,8 +112,7 @@ def verify_release(release: dict, expected: str | None = None) -> dict:
     }
     if expected and identities["oid"] != expected:
         raise ValueError(f"{tag} was rewritten in its release notes")
-    if tag == "v1.0.0" and identities["oid"] != INITIAL_OID:
-        raise ValueError("v1.0.0 was rewritten")
+    check_published_oid(tag, identities["oid"])
     ref = "refs/template-updater/verified"
     git("update-ref", "-d", ref)
     try:
@@ -119,8 +133,14 @@ def verify_release(release: dict, expected: str | None = None) -> dict:
             raise ValueError(f"{tag} reviewed core identity differs from the compatibility record")
         if compatibility["schema_version"] != 1:
             raise ValueError(f"{tag} has an unsupported compatibility record version")
-        boundary = compatibility["deployment_policy_boundary"]
-        if boundary["version"] >= 2:
+        boundary = compatibility.get("deployment_policy_boundary")
+        if "deployment_policy_boundary" not in compatibility:
+            # Only the verified original release predates deployment policy.
+            if tag != "v1.0.0":
+                raise ValueError(f"{tag} is missing the deployment policy boundary")
+        elif not isinstance(boundary, dict) or type(boundary.get("version")) is not int or boundary["version"] < 1:
+            raise ValueError(f"{tag} has an invalid deployment policy boundary")
+        elif boundary["version"] >= 2:
             identities["deployer_core"] = identity("Reviewed deployer ci-fleet commit")
             deployer = boundary["standalone_deployer"]["reviewed_core"]
             if (deployer["repository"] != "RandomDevelopment/ci-fleet"
@@ -129,6 +149,23 @@ def verify_release(release: dict, expected: str | None = None) -> dict:
         return {"tag": tag, **identities, "compatibility": compatibility}
     finally:
         git("update-ref", "-d", ref)
+
+
+def require_origin(repository: str) -> None:
+    if (not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository)
+            or repository.lower().endswith(("/.", "/..", ".git"))):
+        raise ValueError("GITHUB_REPOSITORY must be owner/repository")
+    if os.environ.get("GH_HOST", "github.com").lower() != "github.com":
+        raise ValueError("the updater requires GitHub CLI to use github.com")
+    expected = re.compile(
+        rb"(?:https://github\.com(?::443)?/|git@github\.com:|ssh://git@github\.com(?::22)?/)"
+        + re.escape(repository.encode()) + rb"(?:\.git)?/?\n", re.IGNORECASE,
+    )
+    # Git expands URL rewrites. Match the entire output to reject extra destinations.
+    for flags in ((), ("--push",)):
+        urls = run("git", "remote", "get-url", "--all", *flags, "origin")
+        if not expected.fullmatch(urls):
+            raise ValueError("origin must have one fetch URL and one push URL for GITHUB_REPOSITORY on github.com")
 
 
 def require_review(repository: str, base: str) -> None:
@@ -157,12 +194,16 @@ def preserved_paths(head: str) -> set[str]:
     paths = set(PRESERVED)
     if SETTINGS in tree(head):
         settings = json.loads(read_file(head, SETTINGS))
-        if set(settings) != {"preserve"} or not isinstance(settings["preserve"], list):
+        if not isinstance(settings, dict) or set(settings) != {"preserve"} or not isinstance(settings["preserve"], list):
             raise ValueError(f"{SETTINGS} must contain only a preserve list")
         for path in settings["preserve"]:
             if (not isinstance(path, str) or not path or path.startswith("/")
+                    or any(char in path for char in "*?[]")
                     or any(part in {"", ".", "..", ".git"} for part in path.split("/"))):
-                raise ValueError("preserve paths must be relative file or directory paths without trailing slashes")
+                raise ValueError("preserve paths must be relative paths without trailing slashes or globs")
+            if any(path == output or output.startswith(path + "/") or path.startswith(output + "/")
+                   for output in ("TEMPLATE_RELEASE", STATUS)):
+                raise ValueError("preserve paths must not overlap updater outputs")
             paths.add(path)
     return paths
 
@@ -183,6 +224,8 @@ def prepare_tree(head: str, baseline: dict, target: dict) -> tuple[str, list[str
     """Merge snapshots using the recorded release even without fork ancestry."""
     paths = preserved_paths(head)
     base_tree, target_tree, adopter_tree = tree(baseline["commit"]), tree(target["commit"]), tree(head)
+    if "fleet.json" not in adopter_tree:
+        raise ValueError("initialize fleet.json before updating the template")
     reasons = []
     contract = target["compatibility"]["template_contract"]
     if json.loads(read_file(head, "fleet.json"))["schema_version"] != contract["fleet_schema_version"]:
@@ -191,16 +234,27 @@ def prepare_tree(head: str, baseline: dict, target: dict) -> tuple[str, list[str
            for key in ("managed_images", "managed_image_identity")):
         reasons.append("Managed-image policy changed; follow the manager bootstrap migration in docs/UPDATING.md.")
     policy = target["compatibility"]["deployment_policy_boundary"]
-    if policy != baseline["compatibility"]["deployment_policy_boundary"]:
+    if policy != baseline["compatibility"].get("deployment_policy_boundary"):
         reasons.append("Deployment policy compatibility changed; review the new boundary manually.")
     with tempfile.TemporaryDirectory() as directory:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(directory) / "index")}
+
+        def restore(current, wanted):
+            def owned(path):
+                return any(path == item or path.startswith(item + "/") for item in paths)
+
+            # Remove conflicting files or descendants before restoring a directory or file.
+            for path in current.keys() - wanted.keys():
+                if owned(path):
+                    set_entry(path, None, env)
+            for path, entry in wanted.items():
+                if current.get(path) != entry and owned(path):
+                    set_entry(path, entry, env)
+
         if not reasons:
             git("read-tree", target["commit"], env=env)
             # Make protected paths unchanged upstream, including additions and deletions.
-            for path in base_tree.keys() | target_tree.keys():
-                if any(path == owned or path.startswith(owned + "/") for owned in paths):
-                    set_entry(path, base_tree.get(path), env)
+            restore(target_tree, base_tree)
             filtered = git("commit-tree", git("write-tree", env=env), "-p", baseline["commit"],
                            "-m", "Template snapshot with adopter-owned paths excluded")
             merged = subprocess.run(
@@ -212,18 +266,27 @@ def prepare_tree(head: str, baseline: dict, target: dict) -> tuple[str, list[str
             output = merged.stdout.decode().split("\0")
             if merged.returncode:
                 reasons.extend(f"Merge conflict in {path}" for path in output[1:] if path)
+                if not reasons:
+                    reasons.append("Git reported a merge conflict without naming a path.")
             else:
                 git("read-tree", output[0], env=env)
-                for path in adopter_tree.keys() | target_tree.keys() | base_tree.keys():
-                    if any(path == owned or path.startswith(owned + "/") for owned in paths):
-                        set_entry(path, adopter_tree.get(path), env)
-                raw = read_file(head, "TEMPLATE_RELEASE") + f"\n{target['tag']} {target['oid']}\n"
-                oid = git("hash-object", "-w", "--stdin", input=raw.encode())
-                set_entry("TEMPLATE_RELEASE", ("100644", oid), env)
+                restore(tree(output[0]), adopter_tree)
+                mode, blob = adopter_tree["TEMPLATE_RELEASE"]
+                if mode not in ("100644", "100755"):
+                    raise ValueError("TEMPLATE_RELEASE must be a regular file")
+                raw = run("git", "cat-file", "blob", blob)
+                if not raw.endswith(b"\n"):
+                    raw += b"\n"
+                raw += f"{target['tag']} {target['oid']}\n".encode()
+                records(raw.decode())
+                oid = git("hash-object", "-w", "--stdin", input=raw)
+                set_entry("TEMPLATE_RELEASE", (mode, oid), env)
         if reasons:
             git("read-tree", head, env=env)
-            set_json(STATUS, {"release": {key: target[key] for key in ("tag", "oid", "commit", "core")},
-                              "manual_handling": reasons}, env)
+            release = {key: target[key] for key in ("tag", "oid", "commit", "core")}
+            if "deployer_core" in target:
+                release["deployer_core"] = target["deployer_core"]
+            set_json(STATUS, {"release": release, "manual_handling": reasons}, env)
         else:
             set_entry(STATUS, None, env)
         return git("write-tree", env=env), reasons
@@ -231,17 +294,23 @@ def prepare_tree(head: str, baseline: dict, target: dict) -> tuple[str, list[str
 
 def publish(repository: str, base: str, head: str, old: str | None, proposed: str,
             target: dict, reasons: list[str], pr: dict | None) -> None:
-    title = f"{'Manual template update' if reasons else 'Update template'} to {target['tag']}"
+    action = "prepare manual template update" if reasons else "update template"
+    title = f"chore: {action} to {target['tag']}"
     body = (f"Published template release: https://github.com/{UPSTREAM}/releases/tag/{target['tag']}\n\n"
             f"- Annotated tag object ID: `{target['oid']}`\n"
             f"- Template commit: `{target['commit']}`\n"
-            f"- Reviewed ci-fleet commit: `{target['core']}`\n\n"
-            "Fleet settings, delivery policy, and active/next-engine rollout evidence are preserved. "
-            "Engine-pin upgrades require a separate PR. Imported code has not been executed by the updater. "
-            "Review the diff and normal validation before merging.\n")
+            f"- Reviewed ci-fleet commit: `{target['core']}`\n")
+    if "deployer_core" in target:
+        body += f"- Reviewed deployer ci-fleet commit: `{target['deployer_core']}`\n"
+    body += ("\nThe updater preserves fleet.json, rollout evidence and paths listed in .github/template-updater.json. "
+             "Review other delivery files separately. Engine-pin upgrades require a separate PR. "
+             "The updater did not execute imported code. Review the diff and normal validation before merging.\n")
     if reasons:
         body += "\nManual handling required. No template files were updated.\n\n" + "\n".join(f"- {r}" for r in reasons)
-    if old and git("rev-parse", f"{old}^{{tree}}") == proposed and git("rev-parse", f"{old}^") == head:
+        if pr and not pr["isDraft"]:
+            # A failed conversion must leave the ready PR's branch untouched.
+            run("gh", "pr", "ready", str(pr["number"]), "--undo", "--repo", repository)
+    if old and git("show", "-s", "--format=%T%n%P%n%s", old) == f"{proposed}\n{head}\n{title}":
         commit = old
     else:
         commit = git("commit-tree", proposed, "-p", head, "-m", title)
@@ -252,9 +321,6 @@ def publish(repository: str, base: str, head: str, old: str | None, proposed: st
         body_file = Path(directory) / "body.md"
         body_file.write_text(body + "\n", encoding="utf-8")
         if pr:
-            # Keep manual work in draft; never automatically mark a maintainer's draft ready.
-            if reasons and not pr["isDraft"]:
-                run("gh", "pr", "ready", str(pr["number"]), "--undo", "--repo", repository)
             run("gh", "pr", "edit", str(pr["number"]), "--repo", repository,
                 "--title", title, "--body-file", str(body_file), "--base", base)
         else:
@@ -267,15 +333,16 @@ def publish(repository: str, base: str, head: str, old: str | None, proposed: st
 
 def main() -> None:
     repository = os.environ["GITHUB_REPOSITORY"]
-    if repository == UPSTREAM:
+    if repository.lower() == UPSTREAM.lower():
         raise ValueError("the updater is for adopters, not the public template")
+    require_origin(repository)
     if git("status", "--porcelain"):
         raise ValueError("the updater requires a clean checkout")
     base = api(f"repos/{repository}")["default_branch"]
     require_review(repository, base)
     git("fetch", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}")
     head = git("rev-parse", f"refs/remotes/origin/{base}")
-    history = records(read_file(head, "TEMPLATE_RELEASE"))
+    history = release_records(head)
     prs = json.loads(run("gh", "pr", "list", "--repo", repository, "--state", "open", "--head", BRANCH,
                          "--json", "number,isDraft,isCrossRepository"))
     if len(prs) > 1 or any(pr["isCrossRepository"] for pr in prs):
@@ -287,7 +354,7 @@ def main() -> None:
         git("fetch", "--no-tags", "origin", f"refs/heads/{BRANCH}")
         old_tree = tree(old)
         if "TEMPLATE_RELEASE" in old_tree:
-            for tag, oid in records(read_file(old, "TEMPLATE_RELEASE")).items():
+            for tag, oid in release_records(old).items():
                 if tag in expected and expected[tag] != oid:
                     raise ValueError(f"{tag} identity differs between default and updater branches")
                 expected[tag] = oid

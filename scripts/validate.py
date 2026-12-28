@@ -99,9 +99,13 @@ def load_json(path: Path, validation: Validation) -> Any:
         validation.errors.append(f"{path}: symlinked JSON files are forbidden")
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
+        value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
+        validation.require(value is not None, str(path), "must be an object")
+        return value
     except FileNotFoundError:
         validation.errors.append(f"{path}: file not found")
+    except OSError as exc:
+        validation.errors.append(f"{path}: cannot read JSON: {exc.strerror}")
     except json.JSONDecodeError as exc:
         validation.errors.append(f"{path}:{exc.lineno}:{exc.colno}: invalid JSON: {exc.msg}")
     except ValueError as exc:
@@ -202,11 +206,8 @@ def validate_docker_network_policy(
             validation.errors.append(f"{pool_path}.size: must be an IPv4 prefix length between 0 and 29")
             return 0, 0, []
         try:
-            network = ipaddress.ip_network(base, strict=True)
+            network = ipaddress.IPv4Network(base, strict=True)
         except ValueError:
-            validation.errors.append(f"{pool_path}.base: malformed address pool IPv4 prefix")
-            return 0, 0, []
-        if network.version != 4:
             validation.errors.append(f"{pool_path}.base: malformed address pool IPv4 prefix")
             return 0, 0, []
         if strict and any(network.overlaps(documentation) for documentation in RFC_5737_NETWORKS):
@@ -262,10 +263,7 @@ def validate_docker_network_policy(
 
 def scan_forbidden_paths(repo_root: Path, validation: Validation) -> None:
     for path in repo_root.rglob("*"):
-        try:
-            relative = path.relative_to(repo_root)
-        except ValueError:
-            continue
+        relative = path.relative_to(repo_root)
         if ".git" in relative.parts:
             continue
         relative_text = relative.as_posix()
@@ -296,6 +294,27 @@ def scan_tree_path_list(path_list: Path, validation: Validation) -> None:
             validation.errors.append(f"{relative_text}: secret-bearing files are forbidden")
 
 
+def unique_strings(values: list[Any]) -> bool:
+    return all(isinstance(value, str) for value in values) and len(values) == len(set(values))
+
+
+def validate_image(value: Any, path: str, message: str, validation: Validation) -> None:
+    if not isinstance(value, str) or not IMAGE.fullmatch(value):
+        validation.errors.append(f"{path}: {message}")
+        return
+    try:
+        ipaddress.IPv4Address(value.partition("/")[0].rstrip("."))
+    except ValueError:
+        return
+    validation.errors.append(f"{path}: use a registry name instead of an IP address")
+
+
+def validate_status_reporting(reporting: Any, path: str, validation: Validation) -> None:
+    if validation.exact_keys(reporting, path, {"enabled", "config_file"}):
+        validation.require(type(reporting["enabled"]) is bool, f"{path}.enabled", "must be a boolean")
+        validation.require(reporting["config_file"] == "/etc/ci-fleet/monitoring.env", f"{path}.config_file", "must use the fixed host-local monitoring configuration")
+
+
 def validate_config(config: Any, validation: Validation, strict: bool, *, allow_manager_staging: bool = False) -> None:
     required_top = {
         "schema_version",
@@ -309,7 +328,16 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
     if not validation.exact_keys(config, "$", required_top, {"$schema", "managed_images"}):
         return
 
-    validation.require(config.get("schema_version") == 3, "$.schema_version", "must equal 3")
+    def section(key: str) -> dict:
+        value = config[key]
+        if isinstance(value, dict) and value:
+            return value
+        validation.errors.append(f"$.{key}: must be a non-empty object")
+        return {}
+
+    validation.require(type(config.get("schema_version")) is int and config.get("schema_version") == 3, "$.schema_version", "must equal 3")
+    if "$schema" in config:
+        validation.require(isinstance(config["$schema"], str), "$.$schema", "must be a string")
 
     organization = config.get("organization")
     organization_keys = {"slug", "registry", "delivery_engine", "workflow_ref_policy"}
@@ -318,17 +346,14 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         registry = organization.get("registry")
         engine = organization.get("delivery_engine")
         validation.require(isinstance(slug, str) and bool(ORG_SLUG.fullmatch(slug)), "$.organization.slug", "must be a lowercase GitHub organization slug")
-        validation.require(isinstance(registry, str) and bool(IMAGE.fullmatch(registry)), "$.organization.registry", "must be a registry namespace such as ghcr.io/acme")
+        validate_image(registry, "$.organization.registry", "must be a registry namespace such as ghcr.io/acme", validation)
         validation.require(isinstance(engine, str) and bool(REPOSITORY.fullmatch(engine)), "$.organization.delivery_engine", "must be an owner/repository name")
         validation.require(engine == "RandomDevelopment/ci-fleet", "$.organization.delivery_engine", "must use the fixed reviewed public engine repository")
         validation.require(organization.get("workflow_ref_policy") == "immutable-commit", "$.organization.workflow_ref_policy", "must equal immutable-commit")
         if strict:
             validation.require(slug != "example-org", "$.organization.slug", "replace the example organization before use")
 
-    pools = config.get("runner_pools")
-    if not isinstance(pools, dict) or not pools:
-        validation.errors.append("$.runner_pools: must be a non-empty object")
-        pools = {}
+    pools = section("runner_pools")
     pool_capacity: dict[str, int] = {}
     runner_groups: dict[str, str] = {}
     for name, pool in pools.items():
@@ -349,19 +374,21 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         repos = pool.get("allowed_repositories")
         validation.require(isinstance(runner_group, str) and bool(SLUG.fullmatch(runner_group)), f"{path}.runner_group", "must be a lowercase logical runner-group slug")
         if isinstance(runner_group, str) and SLUG.fullmatch(runner_group):
+            validation.require(runner_group != "default", f"{path}.runner_group", "must use a non-default runner group")
             if runner_group in runner_groups:
                 validation.errors.append(f"{path}.runner_group: must be unique; also used by {runner_groups[runner_group]}")
             else:
                 runner_groups[runner_group] = name
         validation.require(isinstance(labels, list) and bool(labels), f"{path}.routing_labels", "must be a non-empty list")
         if isinstance(labels, list):
-            validation.require(len(labels) == len(set(labels)), f"{path}.routing_labels", "must contain unique labels")
+            validation.require(unique_strings(labels), f"{path}.routing_labels", "must contain unique labels")
             for index, label in enumerate(labels):
                 validation.require(isinstance(label, str) and bool(SLUG.fullmatch(label)), f"{path}.routing_labels[{index}]", "must be a lowercase slug")
                 validation.require(str(label).lower() != "self-hosted", f"{path}.routing_labels[{index}]", "do not repeat GitHub's implicit self-hosted label")
         validation.require(isinstance(repos, list) and bool(repos), f"{path}.allowed_repositories", "must be a non-empty list")
         if isinstance(repos, list):
-            validation.require(len(repos) == len(set(repos)), f"{path}.allowed_repositories", "must contain unique repositories")
+            normalized = [repo.lower() if isinstance(repo, str) else repo for repo in repos]
+            validation.require(unique_strings(normalized), f"{path}.allowed_repositories", "must contain unique repositories regardless of case")
             for index, repository in enumerate(repos):
                 validation.require(isinstance(repository, str) and bool(REPOSITORY.fullmatch(repository)), f"{path}.allowed_repositories[{index}]", "must be owner/repository")
         validation.require(pool.get("public_repositories") is False, f"{path}.public_repositories", "must be false; this fleet is for trusted private repositories")
@@ -399,10 +426,7 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
                     if strict:
                         validation.require(digest not in ("sha256:" + "1" * 64, "sha256:" + "2" * 64), f"{architecture_path}.{name}", "replace the fixture image digest before use")
 
-    controllers = config.get("controllers")
-    if not isinstance(controllers, dict) or not controllers:
-        validation.errors.append("$.controllers: must be a non-empty object")
-        controllers = {}
+    controllers = section("controllers")
     reserved_capacity = {name: 0 for name in pools}
     scale_sets: dict[str, str] = {}
     controller_keys = {
@@ -415,12 +439,11 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         "min_runners",
         "max_runners",
         "runner_resources",
-        "docker_network_policy",
     }
     for name, controller in controllers.items():
         path = f"$.controllers.{name}"
         validation.require(isinstance(name, str) and bool(SLUG.fullmatch(name)), path, "controller ID must be a unique lowercase slug")
-        if not validation.exact_keys(controller, path, controller_keys - {"docker_network_policy"}, {"status_reporting", "docker_network_policy", "docker_storage_retention"}):
+        if not validation.exact_keys(controller, path, controller_keys, {"status_reporting", "docker_network_policy", "docker_storage_retention", "endpoint_ui"}):
             continue
         pool_name = controller.get("pool")
         location = controller.get("location")
@@ -450,7 +473,6 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         if type(minimum) is int and type(maximum) is int:
             validation.require(minimum <= maximum, f"{path}.min_runners", "must not exceed max_runners")
         validation.require(minimum == 0, f"{path}.min_runners", "must be zero because managed prewarmed runners are not supported")
-        status_reporting = controller.get("status_reporting")
         if "docker_storage_retention" in controller:
             validation.require(
                 state in ("active", "drained"),
@@ -460,9 +482,14 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
             retention = controller["docker_storage_retention"]
             if validation.exact_keys(retention, f"{path}.docker_storage_retention", {"exclusive_fleet_daemon"}):
                 validation.require(retention.get("exclusive_fleet_daemon") is True, f"{path}.docker_storage_retention.exclusive_fleet_daemon", "must be true; shared daemons are not admitted")
-        if "status_reporting" in controller and validation.exact_keys(status_reporting, f"{path}.status_reporting", {"enabled", "config_file"}):
-            validation.require(type(status_reporting.get("enabled")) is bool, f"{path}.status_reporting.enabled", "must be a boolean")
-            validation.require(status_reporting.get("config_file") == "/etc/ci-fleet/monitoring.env", f"{path}.status_reporting.config_file", "must use the fixed host-local monitoring configuration")
+        if "status_reporting" in controller:
+            validate_status_reporting(controller["status_reporting"], f"{path}.status_reporting", validation)
+        if "endpoint_ui" in controller:
+            endpoint_ui = controller["endpoint_ui"]
+            validation.require("managed_images" in config, f"{path}.endpoint_ui", "requires image-enforced desired state")
+            if validation.exact_keys(endpoint_ui, f"{path}.endpoint_ui", {"enabled", "access_file"}):
+                validation.require(endpoint_ui.get("enabled") is True, f"{path}.endpoint_ui.enabled", "must be true; omit endpoint_ui to disable")
+                validation.require(endpoint_ui.get("access_file") == "/etc/ci-fleet/observer/access.json", f"{path}.endpoint_ui.access_file", "must use the fixed host-local observer access configuration")
         resources = controller.get("runner_resources")
         if validation.exact_keys(resources, f"{path}.runner_resources", {"cpu_cores", "memory_mib"}):
             cpu = resources.get("cpu_cores")
@@ -482,11 +509,14 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         if isinstance(pool_name, str) and pool_name in pools and state != "disabled" and type(maximum) is int and maximum > 0:
             reserved_capacity[pool_name] += maximum
 
+    label_owners: dict[str, str] = {}
     for pool_name, pool in pools.items():
         labels = pool.get("routing_labels") if isinstance(pool, dict) else None
         if isinstance(labels, list):
             for index, label in enumerate(labels):
                 if isinstance(label, str):
+                    owner = label_owners.setdefault(label, pool_name)
+                    validation.require(owner == pool_name, f"$.runner_pools.{pool_name}.routing_labels[{index}]", f"must be unique across pools, also used by {owner}")
                     validation.require(label not in scale_sets, f"$.runner_pools.{pool_name}.routing_labels[{index}]", "must not equal a controller scale-set name")
 
     for name, reserved in reserved_capacity.items():
@@ -494,10 +524,7 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         if budget is not None:
             validation.require(reserved <= budget, f"$.runner_pools.{name}.capacity_budget", f"must cover {reserved} runners reserved by active or drained controllers")
 
-    groups = config.get("host_groups")
-    if not isinstance(groups, dict) or not groups:
-        validation.errors.append("$.host_groups: must be a non-empty object")
-        groups = {}
+    groups = section("host_groups")
     for name, group in groups.items():
         path = f"$.host_groups.{name}"
         validation.require(bool(SLUG.fullmatch(name)), path, "host group name must be a lowercase slug")
@@ -505,33 +532,31 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
             validation.require(group.get("role") == "deployment", f"{path}.role", "must equal deployment; CI workers and deployment hosts are separate")
             validation.require(isinstance(group.get("environment_class"), str) and group.get("environment_class") in {"development", "staging", "production"}, f"{path}.environment_class", "must be development, staging, or production")
 
-    environments = config.get("environments")
-    if not isinstance(environments, dict) or not environments:
-        validation.errors.append("$.environments: must be a non-empty object")
-        environments = {}
+    environments = section("environments")
     for name, environment in environments.items():
         path = f"$.environments.{name}"
         validation.require(bool(SLUG.fullmatch(name)), path, "environment name must be a lowercase slug")
         if not validation.exact_keys(environment, path, {"host_group", "automatic", "requires_approval", "required_secret_names"}):
             continue
         host_group = environment.get("host_group")
-        validation.require(host_group in groups, f"{path}.host_group", "must reference a declared deployment host group")
+        group = groups.get(host_group) if isinstance(host_group, str) else None
+        validation.require(isinstance(group, dict), f"{path}.host_group", "must reference a declared deployment host group")
+        environment_class = group.get("environment_class") if isinstance(group, dict) else None
+        if name in ("development", "staging", "production"):
+            validation.require(environment_class == name, f"{path}.host_group", "must match the named environment class")
         validation.require(type(environment.get("automatic")) is bool, f"{path}.automatic", "must be a boolean")
         validation.require(type(environment.get("requires_approval")) is bool, f"{path}.requires_approval", "must be a boolean")
         names = environment.get("required_secret_names")
         validation.require(isinstance(names, list), f"{path}.required_secret_names", "must be a list")
         if isinstance(names, list):
-            validation.require(len(names) == len(set(names)), f"{path}.required_secret_names", "must contain unique names")
+            validation.require(unique_strings(names), f"{path}.required_secret_names", "must contain unique names")
             for index, secret_name in enumerate(names):
                 validation.require(isinstance(secret_name, str) and bool(SECRET_NAME.fullmatch(secret_name)), f"{path}.required_secret_names[{index}]", "must be an uppercase secret name, never a value")
-        if host_group in groups and isinstance(groups[host_group], dict) and groups[host_group].get("environment_class") == "production":
+        if name == "production" or environment_class == "production":
             validation.require(environment.get("automatic") is False, f"{path}.automatic", "production deployment must not be automatic")
             validation.require(environment.get("requires_approval") is True, f"{path}.requires_approval", "production deployment must require approval")
 
-    projects = config.get("projects")
-    if not isinstance(projects, dict) or not projects:
-        validation.errors.append("$.projects: must be a non-empty object")
-        projects = {}
+    projects = section("projects")
     for name, project in projects.items():
         path = f"$.projects.{name}"
         validation.require(bool(SLUG.fullmatch(name)), path, "project name must be a lowercase slug")
@@ -541,9 +566,9 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         image = project.get("image")
         pool_name = project.get("ci_pool")
         validation.require(isinstance(repository, str) and bool(REPOSITORY.fullmatch(repository)), f"{path}.repository", "must be owner/repository")
-        validation.require(isinstance(image, str) and bool(IMAGE.fullmatch(image)), f"{path}.image", "must be a container image path without a mutable tag")
+        validate_image(image, f"{path}.image", "must be a container image path without a mutable tag", validation)
         validation.require(isinstance(pool_name, str) and pool_name in pools, f"{path}.ci_pool", "must reference a declared runner pool")
-        if isinstance(pool_name, str) and pool_name in pools and isinstance(pools[pool_name].get("allowed_repositories"), list):
+        if isinstance(pool_name, str) and isinstance(pools.get(pool_name), dict) and isinstance(pools[pool_name].get("allowed_repositories"), list):
             validation.require(repository in pools[pool_name]["allowed_repositories"], f"{path}.repository", "must be explicitly allowed by its CI pool")
         contract = project.get("ci_contract")
         contract_path = f"{path}.ci_contract"
@@ -570,9 +595,9 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         deployments = project.get("deployments")
         validation.require(isinstance(deployments, list) and bool(deployments), f"{path}.deployments", "must be a non-empty list")
         if isinstance(deployments, list):
-            validation.require(len(deployments) == len(set(deployments)), f"{path}.deployments", "must contain unique environments")
+            validation.require(unique_strings(deployments), f"{path}.deployments", "must contain unique environments")
             for index, deployment in enumerate(deployments):
-                validation.require(deployment in environments, f"{path}.deployments[{index}]", "must reference a declared environment")
+                validation.require(isinstance(deployment, str) and deployment in environments, f"{path}.deployments[{index}]", "must reference a declared environment")
         if strict:
             validation.require(repository != "example-org/example-app", f"{path}.repository", "replace the example repository before use")
 
@@ -582,59 +607,30 @@ def validate_rollout_evidence(
     validation: Validation,
     source: str = "engine-rollout-evidence.json",
 ) -> dict[str, dict[str, Any]]:
-    def validate_engine_evidence(
-        evidence: Any,
-        path: str,
-        optional: set[str],
-    ) -> dict[str, Any] | None:
-        if not validation.exact_keys(
-            evidence,
-            path,
-            {"engine_ref", "status_reporting_config", "required_status_reporting"},
-            optional | {"docker_default_bridge_cidr_config", "portable_managed_image_ids"},
-        ):
+    def validate_engine_evidence(evidence: Any, path: str) -> dict[str, Any] | None:
+        required = ("status_reporting_config", "required_status_reporting")
+        optional = ("docker_network_policy_config", "docker_default_bridge_cidr_config",
+                    "portable_managed_image_ids", "endpoint_observation_ui")
+        if not validation.exact_keys(evidence, path, {"engine_ref", *required}, set(optional)):
             return None
         ref = evidence.get("engine_ref")
-        configured = evidence.get("status_reporting_config")
-        required = evidence.get("required_status_reporting")
-        network_policy = evidence.get("docker_network_policy_config")
-        default_bridge = evidence.get("docker_default_bridge_cidr_config")
-        ref_valid = isinstance(ref, str) and bool(COMMIT_SHA.fullmatch(ref)) and ref != "0" * 40
-        validation.require(ref_valid, f"{path}.engine_ref", "must be a nonzero full lowercase commit SHA")
-        validation.require(type(configured) is bool, f"{path}.status_reporting_config", "must be a boolean")
-        validation.require(type(required) is bool, f"{path}.required_status_reporting", "must be a boolean")
-        if "docker_network_policy_config" in evidence:
-            validation.require(type(network_policy) is bool, f"{path}.docker_network_policy_config", "must be a boolean")
-        network_policy_valid = "docker_network_policy_config" not in evidence or type(network_policy) is bool
-        if "docker_default_bridge_cidr_config" in evidence:
-            validation.require(type(default_bridge) is bool, f"{path}.docker_default_bridge_cidr_config", "must be a boolean")
-        default_bridge_valid = "docker_default_bridge_cidr_config" not in evidence or type(default_bridge) is bool
-        if not (ref_valid and type(configured) is bool and type(required) is bool and network_policy_valid and default_bridge_valid):
-            return None
-        parsed = {
-            "engine_ref": ref,
-            "status_reporting_config": configured,
-            "required_status_reporting": required,
-        }
-        if "docker_network_policy_config" in evidence:
-            parsed["docker_network_policy_config"] = network_policy
-        if "docker_default_bridge_cidr_config" in evidence:
-            parsed["docker_default_bridge_cidr_config"] = default_bridge
-        if "portable_managed_image_ids" in evidence:
-            portable = evidence["portable_managed_image_ids"]
-            validation.require(type(portable) is bool, f"{path}.portable_managed_image_ids", "must be a boolean")
-            if type(portable) is not bool:
-                return None
-            parsed["portable_managed_image_ids"] = portable
-        return parsed
-
+        valid = isinstance(ref, str) and bool(COMMIT_SHA.fullmatch(ref)) and ref != "0" * 40
+        validation.require(valid, f"{path}.engine_ref", "must be a nonzero full lowercase commit SHA")
+        parsed = {"engine_ref": ref}
+        for capability in required + optional:
+            if capability in evidence:
+                supported = evidence[capability]
+                validation.require(type(supported) is bool, f"{path}.{capability}", "must be a boolean")
+                valid = valid and type(supported) is bool
+                parsed[capability] = supported
+        return parsed if valid else None
     if not validation.exact_keys(
         value,
         source,
         {"schema_version", "status_reporting_engine_capabilities"},
     ):
         return {}
-    validation.require(value.get("schema_version") == 1, f"{source}.schema_version", "must equal 1")
+    validation.require(type(value.get("schema_version")) is int and value.get("schema_version") == 1, f"{source}.schema_version", "must equal 1")
     capabilities = value.get("status_reporting_engine_capabilities")
     if not isinstance(capabilities, dict):
         validation.errors.append(f"{source}.status_reporting_engine_capabilities: must be an object mapping controller IDs to capability evidence")
@@ -646,11 +642,7 @@ def validate_rollout_evidence(
         path = f"{source}.status_reporting_engine_capabilities.{controller}"
         controller_valid = bool(SLUG.fullmatch(controller))
         validation.require(controller_valid, path, "controller ID must be a lowercase slug")
-        parsed = validate_engine_evidence(
-            evidence,
-            path,
-            {"docker_network_policy_config", "docker_default_bridge_cidr_config"},
-        )
+        parsed = validate_engine_evidence(evidence, path)
         if controller_valid and parsed is not None:
             valid[controller] = parsed
     return valid
@@ -663,6 +655,7 @@ def validate_reporting_evidence(
     validation: Validation,
     *,
     network_evidence: dict[str, Any] | None = None,
+    observer_evidence: dict[str, Any] | None = None,
 ) -> bool:
     errors_before = len(validation.errors)
     network_evidence = evidence if network_evidence is None else network_evidence
@@ -696,6 +689,14 @@ def validate_reporting_evidence(
                 f"$.controllers.{name}.status_reporting.enabled",
                 "requires required status-reporting rollout evidence for this controller and engine_ref",
             )
+    if "endpoint_ui" in controller:
+        observer_evidence = evidence if observer_evidence is None else observer_evidence
+        validation.require(
+            observer_evidence.get("engine_ref") == controller.get("engine_ref")
+            and observer_evidence.get("endpoint_observation_ui") is True,
+            f"$.controllers.{name}.endpoint_ui",
+            "requires worker observer capability evidence for this controller and engine_ref",
+        )
     return len(validation.errors) == errors_before
 
 
@@ -757,21 +758,18 @@ def validate_transition(
                 == {key: value for key, value in current.items() if key != "managed_images"},
                 "$", "image-policy introduction must retain all manager-staging settings",
             )
+    previous_evidence_source = (compatible_engine_refs if previous_compatible_engine_refs is None
+                                else previous_compatible_engine_refs)
     for name, new in new_controllers.items():
         old = old_controllers.get(name)
         if not isinstance(new, dict):
             continue
         if not isinstance(old, dict):
-            if "status_reporting" in new:
-                validation.errors.append(
-                    f"$.controllers.{name}.status_reporting: must be omitted from a new controller until its engine rollout is proven"
-                )
-            if "docker_network_policy" in new:
-                validation.errors.append(
-                    f"$.controllers.{name}.docker_network_policy: must be omitted from a new controller until its engine rollout is proven"
-                )
-            if "docker_storage_retention" in new:
-                validation.errors.append(f"$.controllers.{name}.docker_storage_retention: must be omitted from a new controller until its engine rollout is proven")
+            for field in ("endpoint_ui", "status_reporting", "docker_network_policy", "docker_storage_retention"):
+                if field in new:
+                    validation.errors.append(
+                        f"$.controllers.{name}.{field}: must be omitted from a new controller until its engine rollout is proven"
+                    )
             continue
         if "docker_storage_retention" in new:
             validation.require(old.get("state") in ("active", "drained") and new.get("state") in ("active", "drained"),
@@ -799,17 +797,38 @@ def validate_transition(
             old = {**old, "engine_ref": runtime_ref}
             new = {**new, "engine_ref": runtime_ref}
 
-        previous_evidence_source = (
-            compatible_engine_refs
-            if previous_compatible_engine_refs is None
-            else previous_compatible_engine_refs
-        )
         previous_evidence = previous_evidence_source.get(name, {})
+        if "endpoint_ui" in old and "endpoint_ui" not in new:
+            validation.require(
+                old.get("engine_ref") == new.get("engine_ref"), f"$.controllers.{name}.endpoint_ui",
+                "must be removed in an earlier commit before changing engine_ref",
+            )
+        if "endpoint_ui" in new:
+            old_ui = old.get("endpoint_ui")
+            already_enabled = isinstance(old_ui, dict) and old_ui.get("enabled") is True and old_ui == new["endpoint_ui"]
+            validation.require(
+                previous_compatible_engine_refs is not None
+                and previous_evidence.get("engine_ref") == old.get("engine_ref")
+                and previous_evidence.get("endpoint_observation_ui") is True
+                and (already_enabled or old.get("engine_ref") == new.get("engine_ref")),
+                f"$.controllers.{name}.endpoint_ui",
+                "requires prior rollout evidence for the already-active engine_ref",
+            )
         old_reporting = old.get("status_reporting")
         new_reporting = new.get("status_reporting")
+        # A malformed predecessor cannot establish that a capability was already active.
+        if not manager_bootstrap:
+            if "status_reporting" in old and "status_reporting" in new:
+                validate_status_reporting(old_reporting, f"previous.controllers.{name}.status_reporting", validation)
+            if "docker_network_policy" in old and "docker_network_policy" in new:
+                maximum = old.get("max_runners")
+                validate_docker_network_policy(
+                    old["docker_network_policy"], f"previous.controllers.{name}.docker_network_policy",
+                    maximum if old.get("state") != "disabled" and type(maximum) is int else 0, validation,
+                )
+        require_promotion = (enforce_managed_images or "endpoint_ui" in new) and "managed_images" in current
         if old.get("engine_ref") != new.get("engine_ref") and (
-            "docker_network_policy" in new or "status_reporting" in new
-            or (enforce_managed_images and "managed_images" in current)
+            "docker_network_policy" in new or "status_reporting" in new or require_promotion
         ):
             next_engine = (previous_next_engine_refs or {}).get(name, {})
             validation.require(
@@ -818,7 +837,7 @@ def validate_transition(
                 "requires next-engine capability evidence from the previous integrated sidecar",
             )
             validate_reporting_evidence(name, new, next_engine, validation)
-            if enforce_managed_images and "managed_images" in current:
+            if require_promotion:
                 validation.require(
                     current_evidence == next_engine and next_engine.get("engine_ref") == new.get("engine_ref"),
                     f"$.controllers.{name}.engine_ref",
@@ -885,6 +904,7 @@ def validate_transition(
             reporting_evidence,
             validation,
             network_evidence=network_evidence,
+            observer_evidence=current_evidence,
         )
         if "status_reporting" not in old and "status_reporting" in new:
             validation.require(
@@ -897,6 +917,8 @@ def validate_transition(
                 f"$.controllers.{name}.status_reporting",
                 "requires reviewed rollout evidence for this controller and its already-active compatible engine_ref",
             )
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=ROOT / "fleet.json", help="configuration file to validate")
@@ -916,61 +938,38 @@ def main(*, retained_configuration: bool = False) -> int:
     validation = Validation()
     config_path = args.config.absolute()
     config = load_json(config_path, validation)
-    evidence_path = args.rollout_evidence.absolute() if args.rollout_evidence else None
-    if evidence_path is None and config_path == ROOT / "fleet.json":
-        evidence_path = ROOT / "engine-rollout-evidence.json"
-    evidence = load_json(evidence_path, validation) if evidence_path is not None else None
-    current_compatible_engine_refs = (
-        validate_rollout_evidence(evidence, validation)
-        if evidence is not None
-        else {}
-    )
-    next_evidence_path = (
-        args.next_engine_rollout_evidence.absolute()
-        if args.next_engine_rollout_evidence
-        else None
-    )
-    default_next_evidence = ROOT / "next-engine-rollout-evidence.json"
-    if next_evidence_path is None and config_path == ROOT / "fleet.json" and default_next_evidence.is_file():
-        next_evidence_path = default_next_evidence
-    next_evidence = load_json(next_evidence_path, validation) if next_evidence_path is not None else None
-    current_next_engine_refs = (
-        validate_rollout_evidence(next_evidence, validation, "next-engine-rollout-evidence.json")
-        if next_evidence is not None
-        else {}
-    )
+
+    def evidence_records(path: Path | None, source: str) -> dict:
+        if path is None:
+            return {}
+        evidence = load_json(path.absolute(), validation)
+        return validate_rollout_evidence(evidence, validation, source) if evidence is not None else {}
+
+    evidence_path = args.rollout_evidence
+    next_evidence_path = args.next_engine_rollout_evidence
+    if config_path == ROOT / "fleet.json":
+        evidence_path = evidence_path or ROOT / "engine-rollout-evidence.json"
+        pending = ROOT / "next-engine-rollout-evidence.json"
+        if next_evidence_path is None and (pending.exists() or pending.is_symlink()):
+            next_evidence_path = pending
+    current_compatible_engine_refs = evidence_records(evidence_path, "engine-rollout-evidence.json")
+    current_next_engine_refs = evidence_records(next_evidence_path, "next-engine-rollout-evidence.json")
     schema = load_json(ROOT / "fleet.schema.json", validation)
-    if schema is not None:
+    if schema is not None and not isinstance(schema, dict):
+        validation.errors.append("fleet.schema.json: must be an object")
+    elif schema is not None:
         validation.require(schema.get("$schema") == "https://json-schema.org/draft/2020-12/schema", "fleet.schema.json.$schema", "must use JSON Schema draft 2020-12")
-    if config is None:
+    scan_secret_material(config, validation)
+    if not isinstance(config, dict):
         validate_config(config, validation, args.strict)
-    if config is not None:
-        scan_secret_material(config, validation)
+    else:
         previous = load_json(args.previous_config.absolute(), validation) if args.previous_config else None
-        current_controllers = config.get("controllers", {}) if isinstance(config, dict) else {}
-        previous_evidence = (
-            load_json(args.previous_rollout_evidence.absolute(), validation)
-            if args.previous_rollout_evidence
-            else None
+        current_controllers = config.get("controllers", {})
+        previous_compatible_engine_refs = evidence_records(
+            args.previous_rollout_evidence, "previous engine-rollout-evidence.json",
         )
-        previous_compatible_engine_refs = (
-            validate_rollout_evidence(previous_evidence, validation)
-            if previous_evidence is not None
-            else {}
-        )
-        previous_next_evidence = (
-            load_json(args.previous_next_engine_rollout_evidence.absolute(), validation)
-            if args.previous_next_engine_rollout_evidence
-            else None
-        )
-        previous_next_engine_refs = (
-            validate_rollout_evidence(
-                previous_next_evidence,
-                validation,
-                "previous next-engine-rollout-evidence.json",
-            )
-            if previous_next_evidence is not None
-            else {}
+        previous_next_engine_refs = evidence_records(
+            args.previous_next_engine_rollout_evidence, "previous next-engine-rollout-evidence.json",
         )
         # Preparation changes evidence without selecting a manager or runtime.
         evidence_preparation = (
@@ -995,7 +994,7 @@ def main(*, retained_configuration: bool = False) -> int:
                     for name, record in current_compatible_engine_refs.items())
         )
         manager_bootstrap = (
-            not evidence_preparation and isinstance(config, dict) and isinstance(previous, dict)
+            not evidence_preparation and isinstance(previous, dict)
             and isinstance(previous.get("controllers"), dict) and bool(previous["controllers"])
             and isinstance(current_controllers, dict)
             and ("managed_images" not in config or "managed_images" not in previous)

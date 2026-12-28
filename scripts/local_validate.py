@@ -196,6 +196,27 @@ def check_log(raw: bytes) -> None:
         raise RuntimeError("unexpected skipped check; see check log")
 
 
+def history_commands(source: Path, policy: Path, suite: Path, ranges: list[str], commits: list[str]) -> list[list[str]]:
+    scanner = policy / "scripts/scan_committed_secrets.py"
+    # Only the reviewed suite's exact scanner is known to cover ranges and empty heads.
+    if scanner.read_bytes() == (suite / "scripts/scan_committed_secrets.py").read_bytes():
+        return [["python3", "-I", str(scanner), "--repository", str(source), "--commit-range", revision]
+                for revision in ranges]
+    return [["python3", "-I", str(scanner), "--repository", str(source), "--commit", commit]
+            for commit in commits]
+
+
+def syntax_commands(source: Path) -> list[list[str]]:
+    tracked = subprocess.check_output(["git", "-C", str(source), "ls-files", "-z", "--", "scripts"],
+                                      env=git_environment()).split(b"\0")
+    shell = [os.fsdecode(path) for path in tracked if path.endswith(b".sh")]
+    python = [os.fsdecode(path) for path in tracked if path.endswith(b".py")]
+    if not shell or not python:
+        raise ValueError("syntax checks require both shell and Python files under scripts/")
+    return [["bash", "-ec", 'for script do bash -n "$script"; done', "syntax", *shell],
+            ["shellcheck", *shell], ["python3", "-I", "-m", "py_compile", *python]]
+
+
 def execute(args: argparse.Namespace) -> int:
     require_worker()
     require_execution_host()
@@ -204,7 +225,8 @@ def execute(args: argparse.Namespace) -> int:
     output = output_directory(args.output, args.repository, args.policy_repository)
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     report = {"schema_version": 1, "suite": SUITE, "profile": "full", "status": "incomplete",
-              "source": args.source, "reviewed_head": args.reviewed_head or args.source,
+              "source": args.source,
+              "reviewed_head": args.source if args.reviewed_head is None else args.reviewed_head,
               "base": args.base, "prior_state_absent": args.base == NO_PRIOR_STATE,
               "main": args.main, "policy": args.policy, "executor_revision": EXECUTOR_REVISION,
               "repository": args.repository_name, "pr_title": args.pr_title, "expected_skips": [], "tools": {},
@@ -222,14 +244,14 @@ def execute(args: argparse.Namespace) -> int:
                                                 env=git_environment())
             if committed != path.read_bytes():
                 raise ValueError("commit the reviewed validation component before running it: " + path.name)
-        source_identities = list(dict.fromkeys((args.source, report["reviewed_head"], args.main)))
-        if not report["prior_state_absent"]:
-            source_identities.append(args.base)
+        heads = list(dict.fromkeys((args.source, report["reviewed_head"])))
+        context = [args.main] if report["prior_state_absent"] else [args.main, args.base]
+        source_identities = list(dict.fromkeys(heads + context))
         for revision in source_identities:
             require_commit(repository, revision)
         require_commit(policy_repository, args.policy)
         if not report["prior_state_absent"]:
-            for head in set((args.source, report["reviewed_head"])):
+            for head in heads:
                 subprocess.run(["git", "-C", str(repository), "merge-base", "--is-ancestor", args.base, head],
                                env=git_environment(), check=True)
         report["tree"] = git(repository, "rev-parse", args.source + "^{tree}")
@@ -251,10 +273,6 @@ def execute(args: argparse.Namespace) -> int:
             clone(policy_repository, args.policy, policy, [args.policy])
             clone(ROOT, suite_revision, suite, [suite_revision])
             git(source, "update-ref", "refs/remotes/origin/main", args.main)
-            # Preserve only the public fixture identity used by the existing tests.
-            git(suite, "remote", "set-url", "origin", UPSTREAM)
-            if upstream:
-                git(source, "remote", "set-url", "origin", UPSTREAM)
             home, fixtures = root / "home", root / "tmp"
             home.mkdir()
             fixtures.mkdir()
@@ -272,20 +290,20 @@ def execute(args: argparse.Namespace) -> int:
                          trusted_template / "scripts/validate.py", trusted_template / "fleet.schema.json"):
                 if not path.is_file():
                     raise ValueError("pinned engine is missing required validator files")
-            heads = list(dict.fromkeys((args.source, report["reviewed_head"])))
+            ranges = []
             commits = []
             for head in heads:
-                commits.extend(git(source, "rev-list", "--reverse", args.base + ".." + head if not report["prior_state_absent"] else head).splitlines())
+                revision = head if report["prior_state_absent"] else args.base + ".." + head
+                ranges.append(revision)
+                commits.extend(git(source, "rev-list", "--reverse", revision).splitlines())
                 commits.append(head)
             report["scanned_commits"] = list(dict.fromkeys(commits))
             py = ["python3"]
             plans = {
                 "commits": [[*py, "-I", str(policy / "scripts/validate_commits.py"), "--base", "" if report["prior_state_absent"] else args.base,
                              "--head", head] for head in (report["scanned_commits"] if report["prior_state_absent"] else heads)],
-                "history-secrets": [[*py, "-I", str(policy / "scripts/scan_committed_secrets.py"), "--repository", str(source), "--commit", commit] for commit in report["scanned_commits"]],
-                "syntax": [["bash", "-n", *[str(p) for p in sorted((source / "scripts").glob("*.sh"))]],
-                           ["shellcheck", *[str(p) for p in sorted((source / "scripts").glob("*.sh"))]],
-                           [*py, "-I", "-m", "py_compile", *[str(p) for p in sorted((source / "scripts").glob("*.py"))]]],
+                "history-secrets": history_commands(source, policy, suite, ranges, report["scanned_commits"]),
+                "syntax": syntax_commands(source),
                 "engine-policy": [["bash", str(suite / "scripts/validate-local-configuration.sh")]],
                 "configuration": [["bash", str(suite / "scripts/validate-local-configuration.sh")]],
                 "core-compatibility": [[*py, str(suite / "scripts/test_core_compatibility.py"), "--standalone-root", str(source), *([] if upstream else ["--derived"])]],
@@ -309,10 +327,9 @@ def execute(args: argparse.Namespace) -> int:
                                          (candidate, fixtures / (name + "-candidate.log"))]
                     plans[name].append([*py, "-I", "-c", PAIRED_CHECKS_PROGRAM,
                                         json.dumps([(command, str(path)) for command, path in paired_logs[name]])])
-                elif not upstream:
-                    plans[name].append([*py, str(suite / "scripts" / (module + ".py"))])
-                    plans[name].append(candidate)
                 else:
+                    if not upstream:
+                        plans[name].append([*py, str(suite / "scripts" / (module + ".py"))])
                     plans[name].append(candidate)
             if args.pr_title is not None:
                 plans["commits"].append([*py, "-I", str(policy / "scripts/validate_commits.py"), "--pr-title", args.pr_title])
@@ -341,8 +358,16 @@ def execute(args: argparse.Namespace) -> int:
                         verify_checkout(target, expected)
                     if name != "harness":
                         executor.prepare_stage([source, home, fixtures], [policy, suite])
-                    stage_trees = [(target, checkout_manifest(target)) for _, _, target in seeds]
-                    with (output / entry["log"]).open("wb") as log:
+                    with (output / entry["log"]).open("w+b") as log:
+                        # Command labels can contain arbitrary PR titles. Scan only process output.
+                        outputs = []
+
+                        def append_output(path):
+                            start = log.tell()
+                            with path.open("rb") as stream:
+                                shutil.copyfileobj(stream, log)
+                            outputs.append((start, log.tell() - start))
+
                         for command in plans[name]:
                             label = "Paired driver command: " if name in paired_logs else "$ "
                             log.write((label + json.dumps(command) + "\n").encode())
@@ -357,21 +382,20 @@ def execute(args: argparse.Namespace) -> int:
                                 for child_command, child_log in paired_logs.get(name, []):
                                     log.write(("$ " + json.dumps(child_command) + "\n").encode())
                                     if child_log.exists():
-                                        with child_log.open("rb") as child_output:
-                                            shutil.copyfileobj(child_output, log)
+                                        append_output(child_log)
                                     else:
                                         log.write(b"Missing paired child output.\n")
                                 if name in paired_logs:
                                     log.write(b"Paired driver diagnostics:\n")
                                 if command_log.exists():
-                                    with command_log.open("rb") as command_output:
-                                        shutil.copyfileobj(command_output, log)
+                                    append_output(command_log)
                                     command_log.unlink()
-                    for target, expected in stage_trees:
-                        verify_checkout(target, expected, allow_generated=True)
-                    for seed, expected, _ in seeds:
-                        verify_checkout(seed, expected)
-                    check_log((output / entry["log"]).read_bytes())
+                        for seed, expected, target in seeds:
+                            verify_checkout(target, expected, allow_generated=True)
+                            verify_checkout(seed, expected)
+                        for start, length in outputs:
+                            log.seek(start)
+                            check_log(log.read(length))
                     entry["status"] = "passed"
                 except (Exception, KeyboardInterrupt):
                     entry["status"] = "failed"
@@ -405,7 +429,7 @@ def main() -> int:
     for name in ("source", "base", "main", "policy"):
         parser.add_argument("--" + name, required=True,
                             help="full commit SHA; base also accepts 40 zeroes for no prior integrated state" if name == "base" else None)
-    parser.add_argument("--reviewed-head")
+    parser.add_argument("--reviewed-head", help="full commit SHA of the original PR head (defaults to --source)")
     parser.add_argument("--pr-title")
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--output", type=Path, required=True)

@@ -24,6 +24,7 @@ from validate import RFC_5737_NETWORKS, Validation, load_json, scan_secret_mater
 
 
 ROOT = Path(__file__).resolve().parents[1]
+CANDIDATE_ROOT = globals().get("CANDIDATE_ROOT", ROOT)
 IMAGE_ARGS = ("--architecture", "amd64", "--controller-image-digest", "sha256:" + "a" * 64,
               "--runner-image-digest", "sha256:" + "b" * 64)
 
@@ -65,64 +66,6 @@ def first_project(config: dict) -> dict:
 
 def first_controller(config: dict) -> dict:
     return next(iter(config["controllers"].values()))
-
-
-SECRET_BEARING_IGNORE_PATHS = (
-    ".env",
-    ".ENV",
-    ".env.example",
-    ".env.local",
-    "host.env",
-    "HOST.ENV",
-    "ci-fleet.env",
-    "CI-FLEET.ENV",
-    "nested/host.env",
-    "nested/ci-fleet.env",
-    "id.key",
-    "id.KEY",
-    "cert.pem",
-    "cert.PEM",
-    "store.p12",
-    "store.P12",
-    "store.pfx",
-    "store.PFX",
-    "app.keystore",
-    "nested/app.KEYSTORE",
-    "credentials/token",
-    "Credentials/token",
-    "secrets/token",
-    "private/token",
-)
-
-
-def gitignore_misses_secret_paths(root: Path) -> list[str]:
-    gitignore = (root / ".gitignore").read_text(encoding="utf-8")
-    misses: list[str] = []
-    with tempfile.TemporaryDirectory() as directory:
-        repository = Path(directory)
-        subprocess.run(["git", "init", "-q", str(repository)], check=True)
-        (repository / ".gitignore").write_text(gitignore, encoding="utf-8")
-        for relative in SECRET_BEARING_IGNORE_PATHS:
-            path = repository / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("fixture\n", encoding="utf-8")
-            result = subprocess.run(
-                ["git", "-C", str(repository), "check-ignore", "-q", "--", relative],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            if result.returncode != 0:
-                misses.append(relative)
-        readme = repository / "README.md"
-        readme.write_text("clean\n", encoding="utf-8")
-        allowed = subprocess.run(
-            ["git", "-C", str(repository), "check-ignore", "-q", "--", "README.md"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if allowed.returncode == 0:
-            misses.append("README.md")
-    return misses
 
 
 def documented_artifact_errors(root: Path) -> list[str]:
@@ -199,6 +142,37 @@ def superseded_engine_doc_links(root: Path) -> list[str]:
     return sorted(set(errors))
 
 
+SCANNER = ROOT / "scripts" / "scan_committed_secrets.py"
+
+
+def scan_repository(repository: Path, *args: str, env=None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCANNER), "--repository", str(repository), *args],
+        capture_output=True, text=True, env=env,
+    )
+
+
+def scanner_base(repository: Path) -> str:
+    subprocess.run(["git", "init", "-q", str(repository)], check=True)
+    git = ["git", "-C", str(repository)]
+    subprocess.run([*git, "config", "user.name", "Policy Test"], check=True)
+    subprocess.run([*git, "config", "user.email", "policy@example.invalid"], check=True)
+    (repository / "README.md").write_text("clean\n", encoding="utf-8")
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "base"], check=True)
+    return subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+
+
+def initialize_sample(output: Path) -> dict:
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
+         "--organization", "sample-org", "--project", "sample-app",
+         "--engine-ref", "1" * 40, "--output", str(output)],
+        check=True, stdout=subprocess.DEVNULL,
+    )
+    return json.loads(output.read_text(encoding="utf-8"))
+
+
 class PolicyTests(unittest.TestCase):
     def test_portable_image_capability_is_boolean_in_active_and_pending_evidence(self):
         for source in ("engine-rollout-evidence.json", "next-engine-rollout-evidence.json",
@@ -237,24 +211,89 @@ class PolicyTests(unittest.TestCase):
         pending = {name: {**record, "engine_ref": "a" * 40, "portable_managed_image_ids": True}}
         return previous, name, active, pending
 
-    def rollout_cli(self, previous, current, active, current_active, pending=None, current_pending=None, *, strict=True):
+    def rollout_cli(self, previous, current, active=None, current_active=None,
+                    pending=None, current_pending=None, *, strict=True):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
             command = [sys.executable, str(ROOT / "scripts/validate.py"), "--skip-path-scan"]
             if strict:
                 command.append("--strict")
-            for option, value in (("previous-config", previous), ("config", current),
-                                  ("previous-rollout-evidence", {"schema_version": 1, "status_reporting_engine_capabilities": active}),
-                                  ("rollout-evidence", {"schema_version": 1, "status_reporting_engine_capabilities": current_active})):
-                path = root / option
+
+            def write(option, value):
+                path = Path(directory) / option
                 path.write_text(json.dumps(value))
                 command.extend(("--" + option, str(path)))
-            for option, value in (("previous-next-engine-rollout-evidence", pending), ("next-engine-rollout-evidence", current_pending)):
-                if value is not None:
-                    path = root / option
-                    path.write_text(json.dumps({"schema_version": 1, "status_reporting_engine_capabilities": value}))
-                    command.extend(("--" + option, str(path)))
+
+            if previous is not None:
+                write("previous-config", previous)
+            write("config", current)
+            for option, records in (
+                ("previous-rollout-evidence", active), ("rollout-evidence", current_active),
+                ("previous-next-engine-rollout-evidence", pending), ("next-engine-rollout-evidence", current_pending),
+            ):
+                if records is not None:
+                    write(option, {"schema_version": 1, "status_reporting_engine_capabilities": records})
             return subprocess.run(command, capture_output=True, text=True)
+
+    def test_observer_requires_integrated_evidence_before_activation(self):
+        previous, name, active, pending = self.pending_rollout()
+        pending[name]["endpoint_observation_ui"] = True
+        result = self.rollout_cli(previous, previous, active, active, current_pending=pending)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        current = copy.deepcopy(previous)
+        current["controllers"][name]["engine_ref"] = pending[name]["engine_ref"]
+        current["managed_images"]["a" * 40] = copy.deepcopy(next(iter(previous["managed_images"].values())))
+        result = self.rollout_cli(previous, current, active, pending, pending)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        enabled = copy.deepcopy(current)
+        enabled["controllers"][name]["endpoint_ui"] = {"enabled": True, "access_file": "/etc/ci-fleet/observer/access.json"}
+        result = self.rollout_cli(current, enabled, pending, pending)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        incumbent = copy.deepcopy(previous)
+        incumbent["controllers"][name]["endpoint_ui"] = enabled["controllers"][name]["endpoint_ui"]
+        supported = {name: {**active[name], "endpoint_observation_ui": True}}
+        result = self.rollout_cli(incumbent, enabled, supported, pending, pending)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        incumbent["controllers"][name]["endpoint_ui"] = None
+        result = self.rollout_cli(incumbent, enabled, supported, pending, pending)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("endpoint_ui: requires prior rollout evidence", result.stderr)
+        validation = Validation()
+        validate_transition(current, enabled, pending, validation)
+        self.assertTrue(any("endpoint_ui: requires prior rollout evidence" in error for error in validation.errors))
+        for prior in ({}, active, {name: {**pending[name], "endpoint_observation_ui": False}}):
+            with self.subTest(prior=prior):
+                result = self.rollout_cli(current, enabled, prior, pending)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("requires prior rollout evidence", result.stderr)
+        result = self.rollout_cli(current, enabled, pending, {})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires worker observer capability evidence", result.stderr)
+        result = self.rollout_cli(previous, enabled, active, pending, pending)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires prior rollout evidence", result.stderr)
+        result = self.rollout_cli(enabled, previous, pending, active, active)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be removed in an earlier commit", result.stderr)
+        result = self.rollout_cli(enabled, current, pending, pending)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        validation = Validation()
+        validate_transition({"controllers": {}}, enabled, pending, validation)
+        self.assertTrue(any("endpoint_ui: must be omitted" in error for error in validation.errors))
+
+    def test_observer_requires_boolean_evidence_and_fixed_access(self):
+        config, name, active, pending = self.pending_rollout()
+        for record in (active, pending):
+            record[name]["endpoint_observation_ui"] = 1
+            result = self.rollout_cli(config, config, {}, record if record is active else {},
+                                      current_pending=record if record is pending else None)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("endpoint_observation_ui: must be a boolean", result.stderr)
+        controller = config["controllers"][name]
+        controller["endpoint_ui"] = {"enabled": 1, "access_file": "untrusted.json"}
+        self.assert_rejected(config, "endpoint_ui.enabled: must be true")
+        self.assert_rejected(config, "endpoint_ui.access_file: must use the fixed")
+        del config["managed_images"]
+        self.assert_rejected(config, "endpoint_ui: requires image-enforced desired state")
 
     def test_cli_fictional_pin_updates_keep_strict_and_optional_evidence_guards(self):
         previous, name, active, pending = self.pending_rollout()
@@ -287,8 +326,9 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for prior in (None, {name: {**pending[name], "engine_ref": "b" * 40}},
                       {name: {**pending[name], "required_status_reporting": False}}):
-            result = self.rollout_cli(previous, current, active, pending, prior, pending)
+            result = self.rollout_cli(previous, current, active, pending, prior)
             self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires promotion of the matching managed-image engine evidence", result.stderr)
 
     def test_manager_bootstrap_retains_active_and_pending_through_image_introduction(self):
         previous, name, active, pending = self.pending_rollout()
@@ -331,7 +371,6 @@ class PolicyTests(unittest.TestCase):
                         "enabled": True, "config_file": "/etc/ci-fleet/monitoring.env"}
                 else:
                     previous["controllers"][name].pop("docker_network_policy")
-                    previous["controllers"][name].pop("status_reporting", None)
                     for records in (active, pending):
                         for key in records[name]:
                             if key != "engine_ref":
@@ -360,55 +399,72 @@ class PolicyTests(unittest.TestCase):
                 result = self.rollout_cli(introduced, introduced, active, pending, pending)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def image_free_bootstrap(self, portable):
+        fleet, name, active, pending = self.pending_rollout()
+        fleet["controllers"][name].pop("docker_network_policy")
+        for records in (active, pending):
+            for key in records[name]:
+                if key != "engine_ref":
+                    records[name][key] = False
+        pending[name]["portable_managed_image_ids"] = portable
+        images = fleet.pop("managed_images")
+        staged = copy.deepcopy(fleet)
+        staged["controllers"][name]["engine_ref"] = pending[name]["engine_ref"]
+        introduced = copy.deepcopy(staged)
+        introduced["managed_images"] = {pending[name]["engine_ref"]: next(iter(images.values()))}
+        wrong = {name: {**pending[name], "engine_ref": "b" * 40}}
+        changed = {name: {**pending[name], "status_reporting_config": True}}
+        return fleet, staged, introduced, active, pending, wrong, changed
+
+    def test_cli_image_free_incumbent_preparation_requires_a_change(self):
+        fleet, _, _, active, *_ = self.image_free_bootstrap(portable=False)
+        result = self.rollout_cli(fleet, fleet, {}, active)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.rollout_cli(fleet, fleet, active, active)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("at least one engine_ref change", result.stderr)
+
+    def test_additive_image_free_preparation_does_not_authorize_manager_selection(self):
+        fleet, staged, _, active, pending, *_ = self.image_free_bootstrap(portable=False)
+        for incumbent in ({}, active):
+            with self.subTest(incumbent=bool(incumbent)):
+                result = self.rollout_cli(fleet, fleet, {}, incumbent, None, pending)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = self.rollout_cli(fleet, staged, {}, incumbent, None, pending)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("manager bootstrap must retain pending next-engine evidence", result.stderr)
+
     def test_cli_image_free_evidence_preparation_uses_each_immediate_predecessor(self):
-        for missing_incumbent in (False, True):
-            for portable in (False, True):
-                with self.subTest(missing_incumbent=missing_incumbent, portable=portable):
-                    fleet, name, active, pending = self.pending_rollout()
-                    images = fleet.pop("managed_images")
-                    fleet["controllers"][name].pop("docker_network_policy")
-                    for records in (active, pending):
-                        for key in records[name]:
-                            if key != "engine_ref":
-                                records[name][key] = False
-                    pending[name]["portable_managed_image_ids"] = portable
-                    before_active = {} if missing_incumbent else active
-                    if missing_incumbent:
-                        result = self.rollout_cli(fleet, fleet, {}, active)
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                    result = self.rollout_cli(fleet, fleet, active, active, None, pending)
+        for portable in (False, True):
+            with self.subTest(portable=portable):
+                fleet, staged, introduced, active, pending, wrong, _ = self.image_free_bootstrap(portable)
+                for before, after, selected, prior, current in (
+                    (fleet, fleet, active, None, pending),
+                    (fleet, staged, active, pending, pending),
+                    (staged, introduced, active, pending, pending),
+                    (introduced, introduced, pending, pending, None),
+                ):
+                    result = self.rollout_cli(before, after, active, selected, prior, current)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    staged = copy.deepcopy(fleet)
-                    staged["controllers"][name]["engine_ref"] = pending[name]["engine_ref"]
-                    result = self.rollout_cli(fleet, staged, active, active, pending, pending)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    introduced = copy.deepcopy(staged)
-                    introduced["managed_images"] = {pending[name]["engine_ref"]: next(iter(images.values()))}
-                    result = self.rollout_cli(staged, introduced, active, active, pending, pending)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    # Configuration-only proof of the final transition. Real activation is external.
-                    result = self.rollout_cli(introduced, introduced, active, pending, pending)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    changed = copy.deepcopy(fleet)
-                    changed["controllers"][name]["state"] = "drained"
-                    wrong = {name: {**pending[name], "engine_ref": "b" * 40}}
-                    cases = (
-                        (fleet, fleet, active, active, None, None),  # true no-op
-                        (fleet, changed, active, active, None, pending),
-                        (fleet, staged, before_active, active, None, pending),
-                        (fleet, staged, active, pending, pending, None),
-                        (fleet, fleet, before_active, pending, None, pending),
-                        (fleet, staged, active, active, wrong, pending),
-                        (staged, staged, active, pending, pending, None),
-                        (staged, introduced, active, pending, pending, None),
-                        (introduced, staged, pending, pending, None, None),
-                    )
-                    for case in cases:
-                        result = self.rollout_cli(*case)
-                        self.assertNotEqual(result.returncode, 0, result.stdout)
-                    empty = copy.deepcopy(fleet)
-                    empty["controllers"] = {}
-                    self.assertNotEqual(self.rollout_cli(empty, fleet, {}, active, None, pending).returncode, 0)
+                changed = copy.deepcopy(fleet)
+                first_controller(changed)["state"] = "drained"
+                empty = copy.deepcopy(fleet)
+                empty["controllers"] = {}
+                for case in (
+                    (fleet, changed, active, active, None, pending),
+                    (fleet, staged, {}, active, None, pending),
+                    (fleet, staged, active, active, None, pending),
+                    (fleet, staged, active, pending, pending, None),
+                    (fleet, fleet, {}, pending, None, pending),
+                    (fleet, fleet, active, pending, None, pending),
+                    (fleet, staged, active, active, wrong, pending),
+                    (staged, staged, active, pending, pending, None),
+                    (staged, introduced, active, pending, pending, None),
+                    (introduced, staged, pending, pending, None, None),
+                    (empty, fleet, {}, active, None, pending),
+                ):
+                    result = self.rollout_cli(*case)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
 
     def test_cli_unused_image_free_pending_evidence_can_be_canceled_or_retargeted(self):
         fleet, name, active, pending = self.pending_rollout()
@@ -446,10 +502,13 @@ class PolicyTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout)
         unknown = copy.deepcopy(fleet)
         unknown["controllers"]["sample-ci-02"] = {**unknown["controllers"][name], "scale_set_name": "sample-ci-02"}
+        unknown["controllers"]["sample-ci-02"].pop("docker_network_policy")
         first_pool = next(iter(unknown["runner_pools"].values()))
         first_pool["capacity_budget"] += unknown["controllers"][name]["max_runners"]
         result = self.rollout_cli(unknown, unknown, active, active, pending, replacement)
         self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("manager-only staging requires at least one engine_ref change", result.stderr)
+        self.assertNotIn("requires Docker network policy", result.stderr)
         all_active = {**active, "sample-ci-02": {**active[name]}}
         result = self.rollout_cli(unknown, unknown, all_active, all_active, pending, replacement)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -466,20 +525,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_cli_image_free_bootstrap_requires_explicit_incumbent_records(self):
         for portable in (False, True):
-            previous, name, _, pending = self.pending_rollout()
-            previous["controllers"][name].pop("docker_network_policy")
-            previous["controllers"][name].pop("status_reporting", None)
-            for key in pending[name]:
-                if key != "engine_ref":
-                    pending[name][key] = False
-            pending[name]["portable_managed_image_ids"] = portable
-            images = previous.pop("managed_images")
-            staged = copy.deepcopy(previous)
-            staged["controllers"][name]["engine_ref"] = "a" * 40
-            introduced = copy.deepcopy(staged)
-            introduced["managed_images"] = {"a" * 40: next(iter(images.values()))}
-            wrong = {name: {**pending[name], "engine_ref": "b" * 40}}
-            changed = {name: {**pending[name], "status_reporting_config": True}}
+            previous, staged, introduced, _, pending, wrong, changed = self.image_free_bootstrap(portable)
             for before, after in ((previous, staged), (staged, introduced)):
                 for prior, current in ((pending, pending), (None, None), (wrong, wrong), (pending, changed)):
                     with self.subTest(portable=portable, introducing=after is introduced, pending=prior):
@@ -489,21 +535,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_cli_all_false_incumbent_bootstrap_retains_pending_until_promotion(self):
         for portable in (False, True):
-            previous, name, active, pending = self.pending_rollout()
-            previous["controllers"][name].pop("docker_network_policy")
-            previous["controllers"][name].pop("status_reporting", None)
-            for records in (active, pending):
-                for key in records[name]:
-                    if key != "engine_ref":
-                        records[name][key] = False
-            pending[name]["portable_managed_image_ids"] = portable
-            images = previous.pop("managed_images")
-            staged = copy.deepcopy(previous)
-            staged["controllers"][name]["engine_ref"] = "a" * 40
-            introduced = copy.deepcopy(staged)
-            introduced["managed_images"] = {"a" * 40: next(iter(images.values()))}
-            wrong = {name: {**pending[name], "engine_ref": "b" * 40}}
-            changed = {name: {**pending[name], "status_reporting_config": True}}
+            previous, staged, introduced, active, pending, wrong, changed = self.image_free_bootstrap(portable)
             for before, after in ((previous, staged), (staged, introduced)):
                 with self.subTest(portable=portable, introducing=after is introduced):
                     result = self.rollout_cli(before, after, active, active, pending, pending)
@@ -554,6 +586,39 @@ class PolicyTests(unittest.TestCase):
         fixture["managed_images"][ref] = {"amd64": {"controller": "sha256:" + "1" * 64, "runner": "sha256:" + "2" * 64}}
         self.assert_rejected(fixture, "replace the fixture image digest", strict=True)
 
+    def test_initializer_only_replaces_the_unmodified_example_without_force(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(ROOT / "scripts", root / "scripts")
+            shutil.copy2(ROOT / "fleet.schema.json", root)
+            command = [sys.executable, str(root / "scripts/init.py"), *IMAGE_ARGS,
+                       "--organization", "sample-org", "--project", "sample-app", "--engine-ref", "1" * 40]
+            output = root / "fleet.json"
+            edited = json.loads((ROOT / "fleet.json").read_bytes())
+            first_controller(edited)["location"] = "second-site"
+            custom = root / "custom.json"
+            for path, args in ((output, []), (custom, ["--output", str(custom)])):
+                with self.subTest(path=path):
+                    original = json.dumps(edited).encode()
+                    path.write_bytes(original)
+                    result = subprocess.run(command + args, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("--force", result.stderr)
+                    self.assertEqual(path.read_bytes(), original)
+                    subprocess.run(command + args + ["--force"], check=True)
+                    self.assertEqual(json.loads(path.read_bytes())["organization"]["slug"], "sample-org")
+            if not is_upstream_repository(ROOT):
+                return
+            original = (ROOT / "fleet.json").read_bytes()
+            custom.write_bytes(original)
+            result = subprocess.run([*command, "--output", str(custom)], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--force", result.stderr)
+            self.assertEqual(custom.read_bytes(), original)
+            shutil.copy2(ROOT / "fleet.json", output)
+            subprocess.run(command, check=True)
+            self.assertEqual(json.loads(output.read_bytes())["organization"]["slug"], "sample-org")
+
     def test_initializer_requires_reviewed_images_before_replacing_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "fleet.json"
@@ -587,82 +652,62 @@ class PolicyTests(unittest.TestCase):
         project = first_project(previous)
         project["repository"] = "sample-org/sample-app"
         previous["runner_pools"][project["ci_pool"]]["allowed_repositories"] = [project["repository"]]
-        active = {"schema_version": 1, "status_reporting_engine_capabilities": {
+        active = {
             name: {"engine_ref": "1" * 40, "status_reporting_config": True, "required_status_reporting": True}
-        }}
+        }
         staged = copy.deepcopy(previous)
         first_controller(staged)["engine_ref"] = "2" * 40
         enforced = copy.deepcopy(staged)
         enforced["managed_images"] = {"2" * 40: {"amd64": {
             "controller": "sha256:" + "a" * 64, "runner": "sha256:" + "b" * 64
         }}}
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-
-            def validate(before, after, current_evidence=active, *, pending=None, prior_pending=None):
-                for filename, value in (("previous.json", before), ("current.json", after),
-                                        ("previous-evidence.json", active), ("active.json", current_evidence)):
-                    (root / filename).write_text(json.dumps(value))
-                extra = []
-                for option, filename, value in (("--next-engine-rollout-evidence", "next.json", pending),
-                                                ("--previous-next-engine-rollout-evidence", "previous-next.json", prior_pending)):
-                    if value is not None:
-                        (root / filename).write_text(json.dumps(value))
-                        extra.extend((option, str(root / filename)))
-                return subprocess.run(
-                    [sys.executable, str(ROOT / "scripts/validate.py"), "--strict", "--skip-path-scan",
-                     "--config", str(root / "current.json"), "--previous-config", str(root / "previous.json"),
-                     "--rollout-evidence", str(root / "active.json"),
-                     "--previous-rollout-evidence", str(root / "previous-evidence.json"), *extra],
-                    capture_output=True, text=True)
-
-            for before, after in ((previous, staged), (staged, enforced)):
-                result = validate(before, after)
+        for before, after in ((previous, staged), (staged, enforced)):
+            result = self.rollout_cli(before, after, active, active)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires next-engine capability evidence from the previous integrated sidecar", result.stderr)
+        for before, after, error in (
+            (previous, previous, "requires at least one engine_ref change"),
+            (previous, enforced, "image-policy introduction must retain all manager-staging settings"),
+            (enforced, staged, "cannot be removed after image enforcement"),
+            ({"controllers": {}}, staged, "initial strict configuration requires reviewed image IDs"),
+        ):
+            with self.subTest(error=error):
+                result = self.rollout_cli(before, after, active, active)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("requires next-engine capability evidence from the previous integrated sidecar", result.stderr)
-            for before, after, error in (
-                (previous, previous, "requires at least one engine_ref change"),
-                (previous, enforced, "image-policy introduction must retain all manager-staging settings"),
-                (enforced, staged, "cannot be removed after image enforcement"),
-                ({"controllers": {}}, staged, "initial strict configuration requires reviewed image IDs"),
-            ):
-                with self.subTest(error=error):
-                    result = validate(before, after)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(error, result.stderr)
-            unrelated = copy.deepcopy(staged)
-            first_controller(unrelated)["max_runners"] += 1
-            result = validate(previous, unrelated)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("manager-only staging may change only engine_ref", result.stderr)
-            unrelated = copy.deepcopy(staged)
-            unrelated["runner_pools"][project["ci_pool"]]["capacity_budget"] += 1
-            result = validate(previous, unrelated)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("manager-only staging may change only controller engine_ref values", result.stderr)
-            result = validate(previous, staged, {"schema_version": 1, "status_reporting_engine_capabilities": {}})
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("must retain incumbent runtime capability evidence", result.stderr)
-            promoted = copy.deepcopy(active)
-            promoted["status_reporting_engine_capabilities"][name]["engine_ref"] = "2" * 40
-            for before, after in ((previous, staged), (staged, enforced)):
-                result = validate(before, after, pending=promoted, prior_pending=promoted)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                result = validate(before, after, pending=promoted)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("requires next-engine capability evidence from the previous integrated sidecar", result.stderr)
-            result = validate(previous, staged, prior_pending=promoted)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("must retain pending next-engine evidence", result.stderr)
-            admitted = copy.deepcopy(previous)
-            first_controller(admitted)["docker_storage_retention"] = {"exclusive_fleet_daemon": True}
-            admitted_staging = copy.deepcopy(staged)
-            first_controller(admitted_staging)["docker_storage_retention"] = {"exclusive_fleet_daemon": True}
-            result = validate(admitted, admitted_staging)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("must be removed in an earlier commit before changing engine_ref", result.stderr)
-            result = validate(enforced, enforced, promoted, prior_pending=promoted)
+                self.assertIn(error, result.stderr)
+        unrelated = copy.deepcopy(staged)
+        first_controller(unrelated)["max_runners"] += 1
+        result = self.rollout_cli(previous, unrelated, active, active)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("manager-only staging may change only engine_ref", result.stderr)
+        unrelated = copy.deepcopy(staged)
+        unrelated["runner_pools"][project["ci_pool"]]["capacity_budget"] += 1
+        result = self.rollout_cli(previous, unrelated, active, active)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("manager-only staging may change only controller engine_ref values", result.stderr)
+        result = self.rollout_cli(previous, staged, active, {})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must retain incumbent runtime capability evidence", result.stderr)
+        promoted = copy.deepcopy(active)
+        promoted[name]["engine_ref"] = "2" * 40
+        for before, after in ((previous, staged), (staged, enforced)):
+            result = self.rollout_cli(before, after, active, active, promoted, promoted)
             self.assertEqual(result.returncode, 0, result.stderr)
+            result = self.rollout_cli(before, after, active, active, current_pending=promoted)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires next-engine capability evidence from the previous integrated sidecar", result.stderr)
+        result = self.rollout_cli(previous, staged, active, active, promoted)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must retain pending next-engine evidence", result.stderr)
+        admitted = copy.deepcopy(previous)
+        first_controller(admitted)["docker_storage_retention"] = {"exclusive_fleet_daemon": True}
+        admitted_staging = copy.deepcopy(staged)
+        first_controller(admitted_staging)["docker_storage_retention"] = {"exclusive_fleet_daemon": True}
+        result = self.rollout_cli(admitted, admitted_staging, active, active)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be removed in an earlier commit before changing engine_ref", result.stderr)
+        result = self.rollout_cli(enforced, enforced, active, promoted, promoted)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_bootstrap_requires_target_capabilities_before_staging_and_activation(self) -> None:
         for settings, capabilities in (
@@ -780,6 +825,19 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(compatibility_main(), 1)
             verify.assert_called_once_with(ROOT, None)
 
+    def test_explicit_derived_mode_checks_the_selected_repository_pin(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            record = json.loads((ROOT / "template-compatibility.json").read_text())
+            record["deployment_policy_boundary"]["standalone_deployer"]["reviewed_core"]["commit"] = "1" * 40
+            (Path(directory) / "template-compatibility.json").write_text(json.dumps(record))
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/test_core_compatibility.py"), "--derived",
+                 "--standalone-root", directory, "--deployer-core-root", directory],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("standalone deployer must use the exact reviewed merged core pin", result.stderr)
+
     def test_unsupported_approval_evidence_fails_in_every_mode(self) -> None:
         for evidence in (
             "system:circleci/pipelines/123",
@@ -843,34 +901,42 @@ class PolicyTests(unittest.TestCase):
                 self.assert_rejected(config, "$.host_groups.production-apps: must be an object", strict=strict)
 
     def test_non_string_enum_values_report_structural_errors(self) -> None:
-        mutations = (
-            lambda c, v: first_controller(c).__setitem__("state", v),
-            lambda c, v: first_controller(c).__setitem__("lifecycle", v),
-            lambda c, v: c["host_groups"]["production-apps"].__setitem__("role", v),
-            lambda c, v: c["host_groups"]["production-apps"].__setitem__("environment_class", v),
-            lambda c, v: c["organization"].__setitem__("github_plan", v),
-            lambda c, v: c["environments"]["production"].__setitem__("approval_mechanism", v),
-        )
-        for mutate in mutations:
+        valid, name, _, _ = self.pending_rollout()
+        self.assertEqual(errors_for(valid, strict=True), [])
+        for section, key, field in (
+            ("controllers", name, "state"),
+            ("controllers", name, "lifecycle"),
+            ("host_groups", "production-apps", "role"),
+            ("host_groups", "production-apps", "environment_class"),
+            ("organization", None, "github_plan"),
+            ("environments", "production", "approval_mechanism"),
+        ):
             for value in ([], {}, None, 1):
+                config = copy.deepcopy(valid)
+                target = config[section] if key is None else config[section][key]
+                path = f"$.{section}" if key is None else f"$.{section}.{key}"
+                expected = f"{path}.{field}:" if field in target else f"{path}: unknown keys: {field}"
+                target[field] = value
                 for strict in (False, True):
-                    with self.subTest(mutate=mutate, value=value, strict=strict):
-                        config = reference_config()
-                        mutate(config, value)
-                        self.assertTrue(errors_for(config, strict=strict))
+                    with self.subTest(field=field, value=value, strict=strict):
+                        self.assert_rejected(config, expected, strict=strict)
 
     def assert_rejected(self, config: dict, expected: str, *, strict: bool = False) -> None:
         errors = errors_for(config, strict=strict)
         self.assertTrue(any(expected in error for error in errors), errors)
 
     def assert_engine_ref_contract(self, value: str, accepted: bool) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         first_controller(config)["engine_ref"] = value
         self.assertEqual(schema_accepts_engine_ref(value), accepted)
-        self.assertEqual(errors_for(config) == [], accepted)
+        if accepted:
+            self.assertEqual(errors_for(config), [])
+        else:
+            name = next(iter(config["controllers"]))
+            self.assert_rejected(config, f"$.controllers.{name}.engine_ref: must be a nonzero full lowercase commit SHA")
 
     def assert_delivery_engine_contract(self, value: str, accepted: bool) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         config["organization"]["delivery_engine"] = value
         self.assertEqual(schema_accepts_delivery_engine(value), accepted)
         self.assertEqual(errors_for(config) == [], accepted)
@@ -883,6 +949,12 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn("docker_network_policy", controller["required"])
         self.assertNotIn("status_reporting", controller["required"])
         self.assertNotIn("docker_storage_retention", controller["required"])
+        self.assertNotIn("endpoint_ui", controller["required"])
+        observer = controller["properties"]["endpoint_ui"]
+        self.assertFalse(observer["additionalProperties"])
+        self.assertEqual(observer["required"], ["enabled", "access_file"])
+        self.assertIs(observer["properties"]["enabled"]["const"], True)
+        self.assertEqual(observer["properties"]["access_file"]["const"], "/etc/ci-fleet/observer/access.json")
         retention = controller["properties"]["docker_storage_retention"]
         self.assertFalse(retention["additionalProperties"])
         self.assertEqual(retention["required"], ["exclusive_fleet_daemon"])
@@ -908,7 +980,7 @@ class PolicyTests(unittest.TestCase):
         )
 
     def test_optional_docker_network_policy_enforces_core_semantics(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         controller = first_controller(config)
         controller["max_runners"] = 1
         policy = {
@@ -951,19 +1023,7 @@ class PolicyTests(unittest.TestCase):
     def test_standalone_docker_network_policy_requires_current_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "fleet.json"
-            subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
-                    "--organization", "sample-org",
-                    "--project", "sample-app",
-                    "--engine-ref", "1" * 40,
-                    "--output", str(config_path),
-                ],
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
-            config = json.loads(config_path.read_text(encoding="utf-8"))
+            config = initialize_sample(config_path)
             first_controller(config).pop("status_reporting", None)
             first_controller(config)["docker_network_policy"] = {
                 "networks_per_runner": 1,
@@ -971,50 +1031,25 @@ class PolicyTests(unittest.TestCase):
                 "default_address_pools": [{"base": "10.255.255.0/24", "size": 28}],
                 "default_bridge_cidr": "10.255.254.1/24",
             }
-            config_path.write_text(json.dumps(config), encoding="utf-8")
-
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "validate.py"),
-                    "--strict",
-                    "--skip-path-scan",
-                    "--config", str(config_path),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+            result = self.rollout_cli(None, config)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(
+                "requires Docker network policy configuration capability evidence for this controller and engine_ref",
+                result.stderr,
             )
-
-            evidence_path = Path(directory) / "evidence.json"
             record = {
                 "engine_ref": "1" * 40,
                 "status_reporting_config": False,
                 "required_status_reporting": False,
                 "docker_network_policy_config": True,
             }
-            evidence = {"schema_version": 1, "status_reporting_engine_capabilities": {
-                next(iter(config["controllers"])): record,
-            }}
-            command = [
-                sys.executable, str(ROOT / "scripts" / "validate.py"),
-                "--strict", "--skip-path-scan", "--config", str(config_path),
-                "--rollout-evidence", str(evidence_path),
-            ]
-            evidence_path.write_text(json.dumps(evidence))
-            missing_bridge = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            evidence = {next(iter(config["controllers"])): record}
+            missing_bridge = self.rollout_cli(None, config, current_active=evidence)
             self.assertNotEqual(missing_bridge.returncode, 0)
             self.assertIn("requires default bridge CIDR capability evidence", missing_bridge.stderr)
             record["docker_default_bridge_cidr_config"] = True
-            evidence_path.write_text(json.dumps(evidence))
-            accepted = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            accepted = self.rollout_cli(None, config, current_active=evidence)
             self.assertEqual(accepted.returncode, 0, accepted.stderr)
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(
-            "requires Docker network policy configuration capability evidence for this controller and engine_ref",
-            result.stderr,
-        )
 
     def test_default_bridge_policy_rejects_unusable_overlap_and_insufficient_capacity(self) -> None:
         config = reference_config()
@@ -1068,15 +1103,18 @@ class PolicyTests(unittest.TestCase):
         validate_docker_network_policy(policy, "docker_network_policy", 1, validation, strict=True)
         self.assertTrue(any("reviewed operational Docker bridge CIDR" in error for error in validation.errors))
 
-    def test_bridge_capability_evidence_is_typed_for_active_and_next_records(self) -> None:
-        record = {
+    def bridge_record(self):
+        return {
             "engine_ref": "1" * 40,
             "status_reporting_config": False,
             "required_status_reporting": False,
             "docker_network_policy_config": True,
             "docker_default_bridge_cidr_config": True,
         }
+
+    def test_bridge_capability_evidence_is_typed_for_active_and_next_records(self) -> None:
         for source in ("engine-rollout-evidence.json", "next-engine-rollout-evidence.json"):
+            record = self.bridge_record()
             evidence = {"schema_version": 1, "status_reporting_engine_capabilities": {"ci-01": record}}
             validation = Validation()
             parsed = validate_rollout_evidence(evidence, validation, source)
@@ -1088,7 +1126,6 @@ class PolicyTests(unittest.TestCase):
                     validation = Validation()
                     self.assertEqual(validate_rollout_evidence(evidence, validation, source), {})
                     self.assertTrue(any("docker_default_bridge_cidr_config: must be a boolean" in error for error in validation.errors))
-            record["docker_default_bridge_cidr_config"] = True
 
     def test_default_bridge_introduction_and_removal_require_separate_engine_changes(self) -> None:
         previous = reference_config()
@@ -1104,13 +1141,7 @@ class PolicyTests(unittest.TestCase):
         }
         current = copy.deepcopy(previous)
         first_controller(current)["docker_network_policy"]["default_bridge_cidr"] = "203.0.113.1/24"
-        record = {
-            "engine_ref": "1" * 40,
-            "status_reporting_config": False,
-            "required_status_reporting": False,
-            "docker_network_policy_config": True,
-            "docker_default_bridge_cidr_config": True,
-        }
+        record = self.bridge_record()
         validation = Validation()
         validate_transition(previous, current, {name: record}, validation, {name: record})
         self.assertEqual(validation.errors, [])
@@ -1161,13 +1192,7 @@ class PolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             base_path = root / "base.json"
-            subprocess.run(
-                [sys.executable, str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
-                 "--organization", "sample-org", "--project", "sample-app",
-                 "--engine-ref", "1" * 40, "--output", str(base_path)],
-                check=True, stdout=subprocess.DEVNULL,
-            )
-            base = json.loads(base_path.read_text())
+            base = initialize_sample(base_path)
             base["managed_images"]["2" * 40] = copy.deepcopy(base["managed_images"]["1" * 40])
             controller = first_controller(base)
             self.assertNotIn("docker_storage_retention", controller)
@@ -1197,27 +1222,12 @@ class PolicyTests(unittest.TestCase):
                 ("pin change after removal", base, new_engine, None),
                 ("later admission on new engine", new_engine, admitted_new_engine, None),
             )
+            target = {controller_name: {"engine_ref": "2" * 40,
+                                        "status_reporting_config": False, "required_status_reporting": False}}
             for name, previous, current, rejection in cases:
                 with self.subTest(case=name):
-                    previous_path = root / "previous.json"
-                    current_path = root / "current.json"
-                    previous_path.write_text(json.dumps(previous))
-                    current_path.write_text(json.dumps(current))
-                    extra = []
-                    if name == "pin change after removal":
-                        target = {controller_name: {"engine_ref": "2" * 40,
-                            "status_reporting_config": False, "required_status_reporting": False}}
-                        staged = root / "staged.json"
-                        staged.write_text(json.dumps({"schema_version": 1,
-                            "status_reporting_engine_capabilities": target}))
-                        extra = ["--previous-next-engine-rollout-evidence", str(staged),
-                                 "--rollout-evidence", str(staged)]
-                    result = subprocess.run(
-                        [sys.executable, str(ROOT / "scripts" / "validate.py"),
-                         "--strict", "--skip-path-scan", "--config", str(current_path),
-                         "--previous-config", str(previous_path), *extra],
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                    )
+                    evidence = target if name == "pin change after removal" else None
+                    result = self.rollout_cli(previous, current, current_active=evidence, pending=evidence)
                     if rejection is None:
                         self.assertEqual(result.returncode, 0, result.stderr)
                     else:
@@ -1225,26 +1235,8 @@ class PolicyTests(unittest.TestCase):
                         self.assertIn("docker_storage_retention", result.stderr)
                         self.assertIn(rejection, result.stderr)
 
-            previous_path.write_text(json.dumps(admitted))
-            current_path.write_text(json.dumps(admitted_new_engine))
-            sidecar_path = root / "next-engine-rollout-evidence.json"
-            sidecar_path.write_text(json.dumps({
-                "schema_version": 1,
-                "status_reporting_engine_capabilities": {controller_name: {
-                    "engine_ref": "2" * 40,
-                    "status_reporting_config": False,
-                    "required_status_reporting": False,
-                }},
-            }))
             with self.subTest(case="next-engine evidence cannot attest storage retention"):
-                result = subprocess.run(
-                    [sys.executable, str(ROOT / "scripts" / "validate.py"),
-                     "--strict", "--skip-path-scan", "--config", str(current_path),
-                     "--previous-config", str(previous_path),
-                     "--rollout-evidence", str(sidecar_path),
-                     "--previous-next-engine-rollout-evidence", str(sidecar_path)],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                )
+                result = self.rollout_cli(admitted, admitted_new_engine, current_active=target, pending=target)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("docker_storage_retention", result.stderr)
                 self.assertIn("must be removed in an earlier commit before changing engine_ref", result.stderr)
@@ -1253,23 +1245,7 @@ class PolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             current_path = root / "current.json"
-            previous_path = root / "previous.json"
-            subprocess.run(
-                [sys.executable, str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
-                 "--organization", "sample-org", "--project", "sample-app",
-                 "--engine-ref", "1" * 40, "--output", str(current_path)],
-                check=True, stdout=subprocess.DEVNULL,
-            )
-            base = json.loads(current_path.read_text())
-
-            def check(previous: dict | None, current: dict) -> subprocess.CompletedProcess:
-                current_path.write_text(json.dumps(current))
-                command = [sys.executable, str(ROOT / "scripts" / "validate.py"),
-                           "--strict", "--skip-path-scan", "--config", str(current_path)]
-                if previous is not None:
-                    previous_path.write_text(json.dumps(previous))
-                    command.extend(["--previous-config", str(previous_path)])
-                return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            base = initialize_sample(current_path)
 
             for old_retention, new_retention in ((False, False), (False, True), (True, False), (True, True)):
                 for old_state in ("active", "drained", "disabled"):
@@ -1284,7 +1260,7 @@ class PolicyTests(unittest.TestCase):
                                 first_controller(previous)["docker_storage_retention"] = {"exclusive_fleet_daemon": True}
                             if new_retention:
                                 first_controller(current)["docker_storage_retention"] = {"exclusive_fleet_daemon": True}
-                            result = check(previous, current)
+                            result = self.rollout_cli(previous, current)
                             accepted = not new_retention or (old_state != "disabled" and new_state != "disabled")
                             self.assertEqual(result.returncode, 0 if accepted else 1, result.stdout + result.stderr)
                             if not accepted:
@@ -1301,40 +1277,24 @@ class PolicyTests(unittest.TestCase):
                             first_controller(previous).pop("state")
                         else:
                             first_controller(previous)["state"] = old_state
-                        result = check(previous, admitted)
+                        result = self.rollout_cli(previous, admitted)
                         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                         self.assertIn("docker_storage_retention", result.stderr)
                         self.assertNotIn("Traceback", result.stderr)
 
             disabled_admission = copy.deepcopy(admitted)
             first_controller(disabled_admission)["state"] = "disabled"
-            result = check(None, disabled_admission)
+            result = self.rollout_cli(None, disabled_admission)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn("docker_storage_retention", result.stderr)
             self.assertTrue(any("docker_storage_retention" in error for error in errors_for(disabled_admission)))
-
-            disabled = copy.deepcopy(base)
-            first_controller(disabled)["state"] = "disabled"
-            previous = admitted
-            for step, current in (("remove admission", base), ("disable", disabled),
-                                  ("reactivate without admission", base), ("readmit", admitted)):
-                with self.subTest(step=step):
-                    result = check(previous, current)
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    previous = current
 
     def test_rollout_cli_rejects_missing_or_malformed_previous_controllers(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             current_path = root / "current.json"
             previous_path = root / "previous.json"
-            subprocess.run(
-                [sys.executable, str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
-                 "--organization", "sample-org", "--project", "sample-app",
-                 "--engine-ref", "1" * 40, "--output", str(current_path)],
-                check=True, stdout=subprocess.DEVNULL,
-            )
-            current = json.loads(current_path.read_text())
+            current = initialize_sample(current_path)
             first_controller(current)["docker_storage_retention"] = {"exclusive_fleet_daemon": True}
             current_path.write_text(json.dumps(current))
             for previous in (None, [], {}, {"controllers": None}, {"controllers": []}, {"controllers": "invalid"}):
@@ -1351,7 +1311,7 @@ class PolicyTests(unittest.TestCase):
                     self.assertNotIn("Traceback", result.stderr)
 
     def test_optional_capabilities_require_previous_integrated_engine_evidence(self) -> None:
-        previous = copy.deepcopy(reference_config())
+        previous = reference_config()
         controller_name = next(iter(previous["controllers"]))
         previous["controllers"] = {controller_name: previous["controllers"][controller_name]}
         previous_controller = first_controller(previous)
@@ -1372,52 +1332,30 @@ class PolicyTests(unittest.TestCase):
             "default_address_pools": [{"base": "198.51.100.0/24", "size": 28}],
         }
         evidence = {
-            "schema_version": 1,
-            "status_reporting_engine_capabilities": {
-                controller_name: {
-                    "engine_ref": "2" * 40,
-                    "status_reporting_config": True,
-                    "required_status_reporting": False,
-                    "docker_network_policy_config": True,
-                }
-            },
+            controller_name: {
+                "engine_ref": "2" * 40,
+                "status_reporting_config": True,
+                "required_status_reporting": False,
+                "docker_network_policy_config": True,
+            }
         }
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("previous.json", previous),
-                ("current.json", current),
-                ("evidence.json", evidence),
-                ("previous-evidence.json", {"schema_version": 1, "status_reporting_engine_capabilities": {}}),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            command = [
-                sys.executable,
-                str(ROOT / "scripts" / "validate.py"),
-                "--config", str(root / "current.json"),
-                "--previous-config", str(root / "previous.json"),
-                "--rollout-evidence", str(root / "evidence.json"),
-                "--previous-rollout-evidence", str(root / "previous-evidence.json"),
-                "--skip-path-scan",
-            ]
-            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("later commit", result.stderr)
+        result = self.rollout_cli(previous, current, {}, evidence, strict=False)
+        self.assertNotEqual(result.returncode, 0)
+        for field in ("status_reporting", "docker_network_policy"):
+            self.assertIn(f"$.controllers.{controller_name}.{field}: must be introduced in a later commit", result.stderr)
 
-            previous = copy.deepcopy(current)
-            first_controller(previous).pop("status_reporting")
-            first_controller(previous).pop("docker_network_policy")
-            (root / "previous.json").write_text(json.dumps(previous), encoding="utf-8")
-            (root / "previous-evidence.json").write_text(json.dumps(evidence), encoding="utf-8")
-            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
+        previous = copy.deepcopy(current)
+        first_controller(previous).pop("status_reporting")
+        first_controller(previous).pop("docker_network_policy")
+        result = self.rollout_cli(previous, current, evidence, evidence, strict=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
         invalid = copy.deepcopy(current)
         first_controller(invalid)["status_reporting"] = None
         self.assert_rejected(invalid, "must be an object")
 
     def test_engine_upgrade_requires_previously_staged_next_engine_evidence(self) -> None:
-        previous = copy.deepcopy(reference_config())
+        previous = reference_config()
         controller_name = next(iter(previous["controllers"]))
         previous_controller = first_controller(previous)
         previous_controller["engine_ref"] = "1" * 40
@@ -1435,53 +1373,30 @@ class PolicyTests(unittest.TestCase):
 
         def evidence(engine_ref: str) -> dict:
             return {
-                "schema_version": 1,
-                "status_reporting_engine_capabilities": {
-                    controller_name: {
-                        "engine_ref": engine_ref,
-                        "status_reporting_config": True,
-                        "required_status_reporting": True,
-                        "docker_network_policy_config": True,
-                    }
-                },
+                controller_name: {
+                    "engine_ref": engine_ref,
+                    "status_reporting_config": True,
+                    "required_status_reporting": True,
+                    "docker_network_policy_config": True,
+                }
             }
 
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("previous.json", previous),
-                ("current.json", current),
-                ("previous-evidence.json", evidence("1" * 40)),
-                ("current-evidence.json", evidence("2" * 40)),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            command = [
-                sys.executable,
-                str(ROOT / "scripts" / "validate.py"),
-                "--config", str(root / "current.json"),
-                "--previous-config", str(root / "previous.json"),
-                "--rollout-evidence", str(root / "current-evidence.json"),
-                "--previous-rollout-evidence", str(root / "previous-evidence.json"),
-                "--next-engine-rollout-evidence", str(root / "current-evidence.json"),
-                "--skip-path-scan",
-            ]
-            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn(
-                "requires next-engine capability evidence from the previous integrated sidecar",
-                result.stderr,
-            )
+        active = evidence("1" * 40)
+        target = evidence("2" * 40)
+        result = self.rollout_cli(previous, current, active, target, current_pending=target, strict=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "requires next-engine capability evidence from the previous integrated sidecar",
+            result.stderr,
+        )
 
-            (root / "previous-evidence.json").write_text(
-                json.dumps({"schema_version": 1, "status_reporting_engine_capabilities": {}}),
-                encoding="utf-8",
-            )
-            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("requires Docker network policy configuration capability evidence", result.stderr)
+        path = f"$.controllers.{controller_name}"
+        self.assertIn(f"{path}.docker_network_policy: requires Docker network policy configuration capability evidence",
+                      result.stderr)
+        self.assertIn(f"{path}.status_reporting: requires status-reporting configuration capability evidence", result.stderr)
 
     def test_staged_next_engine_evidence_permits_later_promotion(self) -> None:
-        previous = copy.deepcopy(reference_config())
+        previous = reference_config()
         controller_name = next(iter(previous["controllers"]))
         previous["controllers"] = {controller_name: previous["controllers"][controller_name]}
         controller = first_controller(previous)
@@ -1506,145 +1421,48 @@ class PolicyTests(unittest.TestCase):
             "docker_network_policy_config": True,
             "docker_default_bridge_cidr_config": True,
         }
+        incumbent = {controller_name: active}
+        target = {controller_name: {**active, "engine_ref": "2" * 40}}
+        staging = self.rollout_cli(previous, previous, incumbent, incumbent, current_pending=target, strict=False)
+        self.assertEqual(staging.returncode, 0, staging.stderr)
+        promotion = self.rollout_cli(previous, promoted, incumbent, target, target, strict=False)
+        self.assertEqual(promotion.returncode, 0, promotion.stderr)
 
-        def evidence(record: dict) -> dict:
-            return {
-                "schema_version": 1,
-                "status_reporting_engine_capabilities": {controller_name: record},
-            }
+        empty = self.rollout_cli(previous, promoted, incumbent, target, target, {}, strict=False)
+        self.assertNotEqual(empty.returncode, 0)
+        self.assertIn("must contain at least one staged record", empty.stderr)
 
-        active_evidence = evidence(active)
-        next_evidence = evidence({**active, "engine_ref": "2" * 40})
-        promoted_evidence = evidence({**active, "engine_ref": "2" * 40})
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("previous.json", previous),
-                ("promoted.json", promoted),
-                ("active-evidence.json", active_evidence),
-                ("next-evidence.json", next_evidence),
-                ("empty-next-evidence.json", {
-                    "schema_version": 1,
-                    "status_reporting_engine_capabilities": {},
-                }),
-                ("promoted-evidence.json", promoted_evidence),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            base_command = [sys.executable, str(ROOT / "scripts" / "validate.py"), "--skip-path-scan"]
-            staging = subprocess.run(
-                [
-                    *base_command,
-                    "--config", str(root / "previous.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "active-evidence.json"),
-                    "--previous-rollout-evidence", str(root / "active-evidence.json"),
-                    "--next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            self.assertEqual(staging.returncode, 0, staging.stderr)
+        retained = self.rollout_cli(previous, promoted, incumbent, target, target, target, strict=False)
+        self.assertNotEqual(retained.returncode, 0)
+        self.assertIn("remove the promoted record from the sidecar", retained.stderr)
 
-            promotion_command = [
-                *base_command,
-                "--config", str(root / "promoted.json"),
-                "--previous-config", str(root / "previous.json"),
-                "--rollout-evidence", str(root / "promoted-evidence.json"),
-                "--previous-rollout-evidence", str(root / "active-evidence.json"),
-            ]
-            promotion = subprocess.run(
-                [
-                    *promotion_command,
-                    "--previous-next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            self.assertEqual(promotion.returncode, 0, promotion.stderr)
+        missing = self.rollout_cli(previous, promoted, incumbent, target, strict=False)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("previous integrated sidecar", missing.stderr)
 
-            empty = subprocess.run(
-                [
-                    *promotion_command,
-                    "--next-engine-rollout-evidence", str(root / "empty-next-evidence.json"),
-                    "--previous-next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            self.assertNotEqual(empty.returncode, 0)
-            self.assertIn("must contain at least one staged record", empty.stderr)
+        invalid = copy.deepcopy(incumbent)
+        invalid[controller_name]["engine_ref"] = "9" * 40
+        nonintegrated = self.rollout_cli(previous, promoted, invalid, target, target, strict=False)
+        self.assertNotEqual(nonintegrated.returncode, 0)
+        self.assertIn("must match the previous integrated controller engine_ref", nonintegrated.stderr)
 
-            retained = subprocess.run(
-                [
-                    *promotion_command,
-                    "--next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                    "--previous-next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            self.assertNotEqual(retained.returncode, 0)
-            self.assertIn("remove the promoted record from the sidecar", retained.stderr)
-
-            missing = subprocess.run(
-                promotion_command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            self.assertNotEqual(missing.returncode, 0)
-            self.assertIn("previous integrated sidecar", missing.stderr)
-
-            invalid = copy.deepcopy(active_evidence)
-            invalid["status_reporting_engine_capabilities"][controller_name]["engine_ref"] = "9" * 40
-            (root / "invalid-active-evidence.json").write_text(json.dumps(invalid), encoding="utf-8")
-            nonintegrated = subprocess.run(
-                [
-                    *base_command,
-                    "--config", str(root / "promoted.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "promoted-evidence.json"),
-                    "--previous-rollout-evidence", str(root / "invalid-active-evidence.json"),
-                    "--previous-next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            self.assertNotEqual(nonintegrated.returncode, 0)
-            self.assertIn("must match the previous integrated controller engine_ref", nonintegrated.stderr)
-
-            for capability, expected in (
-                ("engine_ref", "requires next-engine capability evidence from the previous integrated sidecar"),
-                ("status_reporting_config", "requires status-reporting configuration capability evidence"),
-                ("required_status_reporting", "requires required status-reporting rollout evidence"),
-                ("docker_network_policy_config", "requires Docker network policy configuration capability evidence"),
-                ("docker_default_bridge_cidr_config", "requires default bridge CIDR capability evidence"),
-            ):
-                with self.subTest(capability=capability):
-                    invalid = copy.deepcopy(next_evidence)
-                    record = invalid["status_reporting_engine_capabilities"][controller_name]
-                    record[capability] = "3" * 40 if capability == "engine_ref" else False
-                    (root / "invalid-next-evidence.json").write_text(json.dumps(invalid), encoding="utf-8")
-                    insufficient = subprocess.run(
-                        [
-                            *promotion_command,
-                            "--previous-next-engine-rollout-evidence",
-                            str(root / "invalid-next-evidence.json"),
-                        ],
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                    )
-                    self.assertNotEqual(insufficient.returncode, 0)
-                    self.assertIn(expected, insufficient.stderr)
+        for capability, expected in (
+            ("engine_ref", "requires next-engine capability evidence from the previous integrated sidecar"),
+            ("status_reporting_config", "requires status-reporting configuration capability evidence"),
+            ("required_status_reporting", "requires required status-reporting rollout evidence"),
+            ("docker_network_policy_config", "requires Docker network policy configuration capability evidence"),
+            ("docker_default_bridge_cidr_config", "requires default bridge CIDR capability evidence"),
+        ):
+            with self.subTest(capability=capability):
+                invalid = copy.deepcopy(target)
+                record = invalid[controller_name]
+                record[capability] = "3" * 40 if capability == "engine_ref" else False
+                insufficient = self.rollout_cli(previous, promoted, incumbent, target, invalid, strict=False)
+                self.assertNotEqual(insufficient.returncode, 0)
+                self.assertIn(expected, insufficient.stderr)
 
     def test_network_only_staged_next_engine_evidence_permits_later_promotion(self) -> None:
-        previous = copy.deepcopy(reference_config())
+        previous = reference_config()
         controller_name = next(iter(previous["controllers"]))
         previous["controllers"] = {controller_name: previous["controllers"][controller_name]}
         controller = first_controller(previous)
@@ -1664,54 +1482,24 @@ class PolicyTests(unittest.TestCase):
             "required_status_reporting": False,
             "docker_network_policy_config": True,
         }
-        evidence = lambda record: {
-            "schema_version": 1,
-            "status_reporting_engine_capabilities": {controller_name: record},
-        }
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("previous.json", previous),
-                ("promoted.json", promoted),
-                ("active-evidence.json", evidence(active)),
-                ("next-evidence.json", evidence({**active, "engine_ref": "2" * 40})),
-                ("promoted-evidence.json", evidence({**active, "engine_ref": "2" * 40})),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            command = [sys.executable, str(ROOT / "scripts" / "validate.py"), "--skip-path-scan"]
-            staging = subprocess.run(
-                [
-                    *command,
-                    "--config", str(root / "previous.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "active-evidence.json"),
-                    "--previous-rollout-evidence", str(root / "active-evidence.json"),
-                    "--next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            promotion = subprocess.run(
-                [
-                    *command,
-                    "--config", str(root / "promoted.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "promoted-evidence.json"),
-                    "--previous-rollout-evidence", str(root / "active-evidence.json"),
-                    "--previous-next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-
+        incumbent = {controller_name: active}
+        target = {controller_name: {**active, "engine_ref": "2" * 40}}
+        before_network = copy.deepcopy(previous)
+        first_controller(before_network).pop("docker_network_policy")
+        rejected = self.rollout_cli(before_network, previous, {}, incumbent, strict=False)
+        self.assertEqual(rejected.returncode, 1, rejected.stderr)
+        path = f"$.controllers.{controller_name}.docker_network_policy"
+        self.assertIn(f"{path}: requires reviewed evidence from the previous integrated state", rejected.stderr)
+        self.assertIn(f"{path}: requires Docker network policy configuration capability evidence", rejected.stderr)
+        accepted = self.rollout_cli(before_network, previous, incumbent, incumbent, strict=False)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        staging = self.rollout_cli(previous, previous, incumbent, incumbent, current_pending=target, strict=False)
         self.assertEqual(staging.returncode, 0, staging.stderr)
+        promotion = self.rollout_cli(previous, promoted, incumbent, target, target, strict=False)
         self.assertEqual(promotion.returncode, 0, promotion.stderr)
 
     def test_status_only_disabled_staged_next_engine_evidence_permits_later_promotion(self) -> None:
-        previous = copy.deepcopy(reference_config())
+        previous = reference_config()
         controller_name = next(iter(previous["controllers"]))
         previous["controllers"] = {controller_name: previous["controllers"][controller_name]}
         controller = first_controller(previous)
@@ -1726,55 +1514,18 @@ class PolicyTests(unittest.TestCase):
 
         def evidence(engine_ref: str) -> dict:
             return {
-                "schema_version": 1,
-                "status_reporting_engine_capabilities": {
-                    controller_name: {
-                        "engine_ref": engine_ref,
-                        "status_reporting_config": True,
-                        "required_status_reporting": False,
-                    }
-                },
+                controller_name: {
+                    "engine_ref": engine_ref,
+                    "status_reporting_config": True,
+                    "required_status_reporting": False,
+                }
             }
 
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("previous.json", previous),
-                ("promoted.json", promoted),
-                ("active-evidence.json", evidence("1" * 40)),
-                ("next-evidence.json", evidence("2" * 40)),
-                ("promoted-evidence.json", evidence("2" * 40)),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            command = [sys.executable, str(ROOT / "scripts" / "validate.py"), "--skip-path-scan"]
-            staging = subprocess.run(
-                [
-                    *command,
-                    "--config", str(root / "previous.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "active-evidence.json"),
-                    "--previous-rollout-evidence", str(root / "active-evidence.json"),
-                    "--next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            promotion = subprocess.run(
-                [
-                    *command,
-                    "--config", str(root / "promoted.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "promoted-evidence.json"),
-                    "--previous-rollout-evidence", str(root / "active-evidence.json"),
-                    "--previous-next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-
+        incumbent = evidence("1" * 40)
+        target = evidence("2" * 40)
+        staging = self.rollout_cli(previous, previous, incumbent, incumbent, current_pending=target, strict=False)
         self.assertEqual(staging.returncode, 0, staging.stderr)
+        promotion = self.rollout_cli(previous, promoted, incumbent, target, target, strict=False)
         self.assertEqual(promotion.returncode, 0, promotion.stderr)
 
     def test_rollout_fixtures_ignore_additional_adopter_controllers(self) -> None:
@@ -1838,9 +1589,7 @@ class PolicyTests(unittest.TestCase):
             strict = subprocess.run(
                 [str(derived / "scripts" / "validate.sh"), "--strict"],
                 cwd=derived,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+                capture_output=True, text=True,
             )
             self.assertEqual(strict.returncode, 0, strict.stderr)
             result = subprocess.run(
@@ -1853,9 +1602,7 @@ class PolicyTests(unittest.TestCase):
                     "PolicyTests.test_status_only_disabled_staged_next_engine_evidence_permits_later_promotion",
                 ],
                 cwd=derived,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+                capture_output=True, text=True,
             )
 
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1889,39 +1636,12 @@ class PolicyTests(unittest.TestCase):
         config["controllers"] = []
 
         def evidence(ref: str) -> dict:
-            return {
-                "schema_version": 1,
-                "status_reporting_engine_capabilities": {
-                    controller_name: {
-                        "engine_ref": ref,
-                        "status_reporting_config": False,
-                        "required_status_reporting": False,
-                    }
-                },
-            }
+            return {controller_name: {
+                "engine_ref": ref, "status_reporting_config": False, "required_status_reporting": False,
+            }}
 
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("current.json", config),
-                ("active-evidence.json", evidence(engine_ref)),
-                ("next-evidence.json", evidence("1" * 40)),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "validate.py"),
-                    "--config", str(root / "current.json"),
-                    "--rollout-evidence", str(root / "active-evidence.json"),
-                    "--next-engine-rollout-evidence", str(root / "next-evidence.json"),
-                    "--skip-path-scan",
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-
+        result = self.rollout_cli(None, config, current_active=evidence(engine_ref),
+                                  current_pending=evidence("1" * 40), strict=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("Traceback", result.stderr)
         self.assertNotIn("AttributeError", result.stderr)
@@ -1936,39 +1656,13 @@ class PolicyTests(unittest.TestCase):
         previous["controllers"] = []
 
         evidence = {
-            "schema_version": 1,
-            "status_reporting_engine_capabilities": {
-                controller_name: {
-                    "engine_ref": engine_ref,
-                    "status_reporting_config": False,
-                    "required_status_reporting": False,
-                }
-            },
+            controller_name: {
+                "engine_ref": engine_ref,
+                "status_reporting_config": False,
+                "required_status_reporting": False,
+            }
         }
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("current.json", config),
-                ("previous.json", previous),
-                ("evidence.json", evidence),
-                ("previous-next-evidence.json", evidence),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "validate.py"),
-                    "--config", str(root / "current.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "evidence.json"),
-                    "--previous-rollout-evidence", str(root / "evidence.json"),
-                    "--previous-next-engine-rollout-evidence", str(root / "previous-next-evidence.json"),
-                    "--skip-path-scan",
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+        result = self.rollout_cli(previous, config, evidence, evidence, evidence, strict=False)
 
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("Traceback", result.stderr)
@@ -2000,19 +1694,7 @@ class PolicyTests(unittest.TestCase):
     def test_initializer_omits_optional_capabilities_without_engine_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "fleet.json"
-            subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
-                    "--organization", "sample-org",
-                    "--project", "sample-app",
-                    "--engine-ref", "1" * 40,
-                    "--output", str(output),
-                ],
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
-            config = json.loads(output.read_text(encoding="utf-8"))
+            config = initialize_sample(output)
             self.assertEqual(output.stat().st_mode & 0o777, 0o644)
             subprocess.run(
                 [
@@ -2026,6 +1708,7 @@ class PolicyTests(unittest.TestCase):
             )
         controller = first_controller(config)
         self.assertNotIn("status_reporting", controller)
+        self.assertNotIn("endpoint_ui", controller)
         self.assertNotIn("docker_network_policy", controller)
         self.assertNotIn("docker_storage_retention", controller)
         self.assertEqual(errors_for(config), [])
@@ -2095,19 +1778,14 @@ class PolicyTests(unittest.TestCase):
                     self.assertEqual(validation.errors, [])
             previous = output.read_bytes()
             too_large = [*command, "--capacity-budget", "31", "--max-runners", "31"]
-            rejected = subprocess.run(
-                [*too_large, "--default-bridge-cidr", "203.0.113.1/24"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            )
+            with_bridge = [*too_large, "--default-bridge-cidr", "203.0.113.1/24"]
+            rejected = subprocess.run(with_bridge, capture_output=True, text=True)
             self.assertNotEqual(rejected.returncode, 0)
             self.assertIn("at most 30 runners", rejected.stderr)
             self.assertIn("larger Docker network policies require manual review", rejected.stderr)
             self.assertEqual(output.read_bytes(), previous)
             output.unlink()
-            rejected = subprocess.run(
-                [*too_large, "--default-bridge-cidr", "203.0.113.1/24"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            )
+            rejected = subprocess.run(with_bridge, capture_output=True, text=True)
             self.assertNotEqual(rejected.returncode, 0)
             self.assertFalse(output.exists())
             subprocess.run(too_large, check=True, stdout=subprocess.DEVNULL)
@@ -2118,22 +1796,20 @@ class PolicyTests(unittest.TestCase):
     def test_initializer_rejects_strict_placeholders_without_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "fleet.json"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "init.py"), *IMAGE_ARGS,
-                    "--organization", "example-org",
-                    "--project", "example-app",
-                    "--engine-ref", "2" * 40,
-                    "--output", str(output),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-
-            self.assertNotEqual(result.returncode, 0)
-            self.assertFalse(output.exists())
+            command = [sys.executable, str(ROOT / "scripts/init.py"), *IMAGE_ARGS,
+                       "--project", "sample-app", "--engine-ref", "2" * 40, "--output", str(output)]
+            for options, error in (
+                (["--organization", "example-org"], "$.organization.slug: replace the example organization"),
+                (["--organization", "sample-org", "--repository", "example-org/example-app"],
+                 "$.projects.sample-app.repository: replace the example repository"),
+                (["--organization", "sample-org", "--registry", "ghcr.io"],
+                 "$.organization.registry: must be a registry namespace"),
+            ):
+                with self.subTest(options=options):
+                    result = subprocess.run([*command, *options], capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertFalse(output.exists())
 
     def test_old_engine_examples_omit_optional_capabilities(self) -> None:
         upstream = is_upstream_repository(ROOT)
@@ -2146,6 +1822,7 @@ class PolicyTests(unittest.TestCase):
                         self.assertNotIn("docker_network_policy", controller)
                         self.assertNotIn("status_reporting", controller)
                         self.assertNotIn("docker_storage_retention", controller)
+                        self.assertNotIn("endpoint_ui", controller)
                         self.assertEqual(
                             controller["engine_ref"],
                             "840fb9be8a1c69404a5eebcf17855eff13c6c928",
@@ -2179,7 +1856,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(compatibility["template_contract"]["managed_image_identity"], "runtime-source-capability")
         self.assertEqual(
             set(compatibility["optional_capabilities"]),
-            {"status_reporting", "docker_network_policy", "docker_default_bridge_cidr", "docker_storage_retention"},
+            {"status_reporting", "docker_network_policy", "docker_default_bridge_cidr", "docker_storage_retention", "endpoint_ui"},
         )
         self.assertTrue(all(
             value["support"] == "optional-staged"
@@ -2189,6 +1866,10 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(compatibility["optional_capabilities"]["docker_default_bridge_cidr"]["evidence_key"], "docker_default_bridge_cidr_config")
         self.assertEqual(compatibility["optional_capabilities"]["docker_storage_retention"], {
             "support": "optional-engine-gated", "engine_capability": "docker_storage_retention",
+        })
+        self.assertEqual(compatibility["optional_capabilities"]["endpoint_ui"], {
+            "support": "optional-staged", "evidence_key": "endpoint_observation_ui",
+            "reviewed_core": "378cc8292a8203f92c89b6d079a251489907e0d5",
         })
         self.assertEqual(compatibility["standalone_safety_deltas"], [
             {
@@ -2215,6 +1896,21 @@ class PolicyTests(unittest.TestCase):
                 "path": "scripts/validate.py",
                 "reviewed_core_gap": "non-strict fictional managed-image pin updates require host target-evidence promotion",
                 "standalone_enforcement": "enforce managed-image target promotion for strict adopters; retain reporting/network predecessor checks in both modes"
+            },
+            {
+                "path": "scripts/validate.py",
+                "reviewed_core_gap": "the baseline rejects worker observer policy and capability evidence",
+                "standalone_enforcement": "accept boolean observer evidence independently of activation and require prior and current matching evidence for opt-in"
+            },
+            {
+                "path": "scripts/validate.py",
+                "reviewed_core_gap": "production checks depend on host class alone and pool admission checks omit routing and case conflicts",
+                "standalone_enforcement": "match named environment classes, require manual production approval, isolate pool labels and reject default groups and case-only repository duplicates"
+            },
+            {
+                "path": "scripts/validate.py",
+                "reviewed_core_gap": "malformed inventory lists can crash validation and numeric schema versions can pass with the wrong JSON type",
+                "standalone_enforcement": "check element types before membership and uniqueness and require integer schema versions"
             }
         ])
         self.assertEqual(compatibility["example_engine"]["commit"], "840fb9be8a1c69404a5eebcf17855eff13c6c928")
@@ -2230,11 +1926,18 @@ class PolicyTests(unittest.TestCase):
         core, deployer = self.compatibility_roots()
         result = subprocess.run(
             [sys.executable, str(checker), "--core-root", str(core), "--deployer-core-root", str(deployer)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        if CANDIDATE_ROOT != ROOT:
+            # The trusted checker above remains authoritative for these inputs.
+            result = subprocess.run(
+                [sys.executable, "-I", str(CANDIDATE_ROOT / "scripts/test_core_compatibility.py"),
+                 "--standalone-root", str(ROOT), "--core-root", str(core), "--deployer-core-root", str(deployer)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("OK: standalone contract matches embedded template", result.stdout)
 
     def test_exact_core_drift_check_rejects_required_tree_and_allowlisted_hash_drift(self) -> None:
         if not is_upstream_repository(ROOT):
@@ -2243,20 +1946,25 @@ class PolicyTests(unittest.TestCase):
             standalone = Path(directory) / "standalone"
             shutil.copytree(ROOT, standalone, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"))
             (standalone / "AGENTS.md").unlink()
+            (standalone / "scripts/validate.py").unlink()
+            (standalone / "examples/multi-host/fleet.json").write_text("{")
+            (standalone / "fleet.json").unlink()
+            (standalone / "fleet.json").mkdir()
             with (standalone / "scripts" / "init.py").open("a", encoding="utf-8") as initializer:
                 initializer.write("\n# drift\n")
             core, deployer = self.compatibility_roots()
             result = subprocess.run(
                 [sys.executable, str(ROOT / "scripts" / "test_core_compatibility.py"), "--standalone-root", str(standalone),
                  "--core-root", str(core), "--deployer-core-root", str(deployer)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+                capture_output=True, text=True,
             )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("tree membership", result.stderr)
         self.assertIn("scripts/init.py: differs", result.stderr)
         self.assertIn("standalone sha256=", result.stderr)
+        for relative in ("scripts/validate.py", "examples/multi-host/fleet.json", "fleet.json"):
+            self.assertIn(f"ERROR: {relative}: cannot compare inputs", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_exact_core_drift_check_rejects_corrupt_allowlisted_core_bytes(self) -> None:
         if not is_upstream_repository(ROOT):
@@ -2270,9 +1978,7 @@ class PolicyTests(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, str(ROOT / "scripts" / "test_core_compatibility.py"), "--core-root", str(core),
                  "--deployer-core-root", str(deployer)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+                capture_output=True, text=True,
             )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("scripts/validate.py: reviewed core bytes differ", result.stderr)
@@ -2336,7 +2042,7 @@ class PolicyTests(unittest.TestCase):
         configuration = (ROOT / "scripts" / "validate-local-configuration.sh").read_text(encoding="utf-8")
         for required in (
             'BASE_SHA=${CI_FLEET_VALIDATION_BASE:',
-            'git show "$BASE_SHA:fleet.json"',
+            'git cat-file blob "$BASE_SHA:fleet.json" >"$temporary_directory/previous-fleet.json"',
             '--previous-config "$temporary_directory/previous-fleet.json"',
             'git show "$BASE_SHA:engine-rollout-evidence.json"',
             '--previous-rollout-evidence "$temporary_directory/previous-rollout-evidence.json"',
@@ -2347,7 +2053,7 @@ class PolicyTests(unittest.TestCase):
             self.assertIn(required, configuration)
 
     def test_local_validation_rejects_first_state_optional_capabilities(self) -> None:
-        current = copy.deepcopy(reference_config())
+        current = reference_config()
         controller_name = next(iter(current["controllers"]))
         controller = first_controller(current)
         controller["engine_ref"] = "2" * 40
@@ -2360,40 +2066,14 @@ class PolicyTests(unittest.TestCase):
             "reserve_subnets": 1,
             "default_address_pools": [{"base": "198.51.100.0/24", "size": 28}],
         }
-        evidence = {
-            "schema_version": 1,
-            "status_reporting_engine_capabilities": {
-                controller_name: {
-                    "engine_ref": "2" * 40,
-                    "status_reporting_config": True,
-                    "required_status_reporting": True,
-                    "docker_network_policy_config": True,
-                }
-            },
-        }
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("current.json", current),
-                ("previous.json", {"controllers": {}}),
-                ("evidence.json", evidence),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "validate.py"),
-                    "--config", str(root / "current.json"),
-                    "--previous-config", str(root / "previous.json"),
-                    "--rollout-evidence", str(root / "evidence.json"),
-                    "--skip-path-scan",
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+        evidence = {controller_name: {
+            "engine_ref": "2" * 40, "status_reporting_config": True,
+            "required_status_reporting": True, "docker_network_policy_config": True,
+        }}
+        result = self.rollout_cli({"controllers": {}}, current, current_active=evidence, strict=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("must be omitted from a new controller", result.stderr)
+        for field in ("status_reporting", "docker_network_policy"):
+            self.assertIn(f"$.controllers.{controller_name}.{field}: must be omitted from a new controller", result.stderr)
         configuration = (ROOT / "scripts" / "validate-local-configuration.sh").read_text(encoding="utf-8")
         self.assertIn("printf '{\"controllers\":{}}\\n'", configuration)
         self.assertIn('args+=(--previous-config "$temporary_directory/previous-fleet.json")', configuration)
@@ -2423,67 +2103,131 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(first_controller(config)["engine_ref"], record["reviewed_core"]["commit"])
 
     def test_workflows_pin_external_actions_and_reusable_workflows(self) -> None:
-        for path in (ROOT / ".github/workflows").glob("*.y*ml"):
+        key = r"""(?:uses|"uses"|'uses')\s*:\s*"""
+        block = re.compile(r"^\s*(?:-\s*)?" + key + r"(.*?)(?:\s+#.*)?$")
+        # Skip quoted values and comments while looking for keys in flow mappings.
+        quoted = r"""(?:^|[\s:,{\[])(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')"""
+        flow = re.compile(r"[{,]\s*" + key + r"([^,}]*)|" + quoted + r"|(?<!\S)#.*")
+        for path in (CANDIDATE_ROOT / ".github/workflows").glob("*.y*ml"):
             for number, line in enumerate(path.read_text().splitlines(), 1):
-                match = re.match(r"""^\s*(?:-\s*)?["']?uses["']?:\s*([^#]*)""", line)
-                if match:
-                    ref = match[1].strip().strip("\"'")
+                step = block.match(line)
+                refs = [step[1]] if step else [m[1] for m in flow.finditer(line) if m[1] is not None]
+                for value in refs:
+                    ref = value.strip().strip("\"'")
                     if not ref.startswith("./"):
                         self.assertRegex(ref, r"^[^\s@]+@(?!0{40}$)[0-9a-f]{40}$", f"{path.name}:{number}")
 
-    def test_release_update_test_executes_recorded_tag_rewrite_refusal(self) -> None:
-        release_test = (ROOT / "scripts" / "test_release_update.py").read_text(encoding="utf-8")
-        for required in (
-            "TEMPLATE_RELEASE",
-            "refs/tmp/template-tag-check",
-            "was rewritten upstream; refusing to use it",
-            "v1.1.0",
-        ):
-            self.assertIn(required, release_test)
-        self.assertIn("assertNotEqual(rewrite.returncode, 0)", release_test)
-
-    def test_multi_host_multi_location_configuration_is_valid(self) -> None:
-        config = json.loads((ROOT / "examples" / "multi-host" / "fleet.json").read_text(encoding="utf-8"))
-        self.assertEqual(errors_for(config), [])
+    def test_extra_candidate_workflow_rejects_unpinned_actions(self):
+        with tempfile.TemporaryDirectory() as directory, patch(__name__ + ".CANDIDATE_ROOT", Path(directory)):
+            extra = Path(directory) / ".github/workflows/extra.yml"
+            extra.parent.mkdir(parents=True)
+            for step in ("- uses: fictional/action@main", "- {uses: fictional/action@main}",
+                         '- {name: "Build #1", uses: fictional/action@main}',
+                         "- {name: Don't skip checkout, uses: 'fictional/action@main'}",
+                         "- {name: example, 'uses': 'fictional/action@main'}"):
+                with self.subTest(step=step):
+                    extra.write_text(step + "\n")
+                    with self.assertRaisesRegex(AssertionError, "extra.yml:1"):
+                        self.test_workflows_pin_external_actions_and_reusable_workflows()
+                    extra.write_text(step.replace("@main", "@" + "a" * 40) + "\n")
+                    self.test_workflows_pin_external_actions_and_reusable_workflows()
+            extra.write_text('# - {uses: fictional/action@main}\n- run: echo "{uses: fictional/action@main}"\n')
+            self.test_workflows_pin_external_actions_and_reusable_workflows()
 
     def test_schema_version_two_is_rejected(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         config["schema_version"] = 2
         self.assert_rejected(config, "must equal 3")
 
     def test_public_repository_access_is_rejected(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         config["runner_pools"]["trusted-ci"]["public_repositories"] = True
         self.assert_rejected(config, "trusted private repositories")
 
+    def test_pool_admission_requires_distinct_labels_and_repositories(self):
+        config = reference_config()
+        pool = config["runner_pools"]["trusted-ci"]
+        other = copy.deepcopy(pool)
+        other["runner_group"] = "other-ci"
+        config["runner_pools"]["other-ci"] = other
+        self.assert_rejected(config, "must be unique across pools")
+        other["routing_labels"] = ["other-ci"]
+        self.assertEqual(errors_for(config), [])
+        other["runner_group"] = "default"
+        self.assert_rejected(config, "non-default")
+        other["runner_group"] = "other-ci"
+        other["allowed_repositories"].append(other["allowed_repositories"][0].upper())
+        self.assert_rejected(config, "must contain unique repositories")
+
+    def test_named_environments_cannot_change_class_or_hide_production(self):
+        config = reference_config()
+        production = config["environments"]["production"]
+        config["environments"]["release"] = dict(production, requires_approval=False)
+        production.update(host_group=config["environments"]["development"]["host_group"],
+                          automatic=True, requires_approval=False)
+        self.assert_rejected(config, "production.host_group: must match the named environment class")
+        self.assert_rejected(config, "production.automatic: production deployment must not be automatic")
+        for name in ("release", "production"):
+            self.assert_rejected(config, f"{name}.requires_approval: production deployment must require approval")
+
+    def test_schema_versions_must_be_integers(self):
+        config = reference_config()
+        config["schema_version"] = 3.0
+        self.assert_rejected(config, "$.schema_version")
+        for version in (1.0, True):
+            validation = Validation()
+            validate_rollout_evidence({"schema_version": version, "status_reporting_engine_capabilities": {}}, validation)
+            self.assertTrue(any("schema_version" in error for error in validation.errors))
+
+    def test_malformed_inventory_values_report_the_field(self):
+        config = reference_config()
+        self.assertEqual(errors_for(config), [])
+        pool = config["runner_pools"]["trusted-ci"]
+        env = config["environments"]["production"]
+        for section, field in ((pool, "routing_labels"), (pool, "allowed_repositories"),
+                               (env, "required_secret_names"), (first_project(config), "deployments")):
+            original = section[field]
+            for bad in ([], {}, None, 1):
+                with self.subTest(field=field, value=bad):
+                    section[field] = [*original, bad]
+                    self.assert_rejected(config, f"{field}[{len(original)}]")
+            section[field] = [*original, original[0]]
+            self.assert_rejected(config, f"{field}: must contain unique")
+            section[field] = original
+        env["host_group"] = []
+        self.assert_rejected(config, "production.host_group:")
+        config = reference_config()
+        config["runner_pools"]["trusted-ci"] = []
+        self.assert_rejected(config, "trusted-ci: must be an object")
+
     def test_duplicate_runner_group_is_rejected(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         duplicate = copy.deepcopy(config["runner_pools"]["trusted-ci"])
         duplicate["routing_labels"] = ["other-ci"]
         config["runner_pools"]["other-ci"] = duplicate
         self.assert_rejected(config, "runner_group: must be unique")
 
     def test_capacity_overcommit_is_rejected(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         overcommit = config["runner_pools"]["trusted-ci"]["capacity_budget"] + 1
         first_controller(config)["max_runners"] = overcommit
         self.assert_rejected(config, f"must cover {overcommit} runners")
 
     def test_drained_capacity_remains_reserved(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         overcommit = config["runner_pools"]["trusted-ci"]["capacity_budget"] + 1
         first_controller(config)["state"] = "drained"
         first_controller(config)["max_runners"] = overcommit
         self.assert_rejected(config, f"must cover {overcommit} runners")
 
     def test_disabled_capacity_is_not_reserved(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         first_controller(config)["state"] = "disabled"
         first_controller(config)["max_runners"] = 100
         self.assertEqual(errors_for(config), [])
 
     def test_duplicate_scale_set_is_rejected(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         duplicate = copy.deepcopy(first_controller(config))
         duplicate["location"] = "example-site-b"
         config["controllers"]["example-ci-02"] = duplicate
@@ -2491,22 +2235,22 @@ class PolicyTests(unittest.TestCase):
         self.assert_rejected(config, "scale_set_name: must be unique")
 
     def test_scale_set_must_include_controller_id(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         first_controller(config)["scale_set_name"] = "other-scale"
         self.assert_rejected(config, "must include the controller ID")
 
     def test_routing_label_must_not_equal_scale_set(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         config["runner_pools"]["trusted-ci"]["routing_labels"] = [first_controller(config)["scale_set_name"]]
         self.assert_rejected(config, "must not equal a controller scale-set name")
 
     def test_controller_pool_must_exist(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         first_controller(config)["pool"] = "missing"
         self.assert_rejected(config, "must reference a declared runner pool")
 
     def test_controller_pool_must_be_a_string(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         first_controller(config)["pool"] = ["trusted-ci"]
         self.assert_rejected(config, "must reference a declared runner pool")
 
@@ -2523,7 +2267,7 @@ class PolicyTests(unittest.TestCase):
         self.assert_delivery_engine_contract("user:password@RandomDevelopment/ci-fleet", False)
 
     def test_controller_address_is_rejected(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         first_controller(config)["ip_address"] = "192.0.2.10"
         self.assert_rejected(config, "host-local infrastructure details are forbidden")
 
@@ -2543,48 +2287,48 @@ class PolicyTests(unittest.TestCase):
         self.assert_engine_ref_contract("0" * 40, False)
 
     def test_active_controller_minimum_must_be_zero(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         first_controller(config)["min_runners"] = 1
         self.assert_rejected(config, "managed prewarmed runners are not supported")
 
     def test_drained_controller_minimum_must_be_zero(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         first_controller(config)["state"] = "drained"
         first_controller(config)["min_runners"] = 1
         self.assert_rejected(config, "managed prewarmed runners are not supported")
 
     def test_application_capacity_control_is_rejected(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         first_project(config)["ci_contract"]["max_parallel"] = 1
         self.assert_rejected(config, "unknown keys: max_parallel")
 
     def test_pool_must_submit_all_independent_jobs(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         config["runner_pools"]["trusted-ci"]["job_submission_policy"] = "max-parallel"
         self.assert_rejected(config, "leave capacity control to infrastructure")
 
     def test_automatic_production_is_rejected(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         config["environments"]["production"]["automatic"] = True
         self.assert_rejected(config, "production deployment must not be automatic")
 
     def test_unapproved_production_is_rejected(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         config["environments"]["production"]["requires_approval"] = False
         self.assert_rejected(config, "production deployment must require approval")
 
     def test_repository_must_be_in_pool_allowlist(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         config["runner_pools"]["trusted-ci"]["allowed_repositories"] = ["example-org/other-app"]
         self.assert_rejected(config, "explicitly allowed by its CI pool")
 
     def test_embedded_credential_url_is_rejected(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         config["organization"]["database_url"] = "post" + "gres://user:***@db.example.invalid/app"
         self.assert_rejected(config, "probable secret material")
 
     def test_secret_value_key_is_rejected(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         config["environments"]["development"]["token"] = "not-a-real-token"
         self.assert_rejected(config, "secret values are forbidden")
 
@@ -2608,36 +2352,35 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(assignment.findall(standalone), expected, script)
 
     def test_gitignore_covers_secret_bearing_paths(self) -> None:
-        # Policy fixtures copy the trusted suite tree; read the candidate ignore file.
-        candidate = Path(os.environ.get("CI_FLEET_VALIDATION_ROOT", ROOT))
-        self.assertEqual(gitignore_misses_secret_paths(candidate), [])
+        previously_ignored = [
+            ".env", ".env.local", "id.key", "cert.pem", "store.p12", "store.pfx", "app.keystore",
+            "credentials/token", "secrets/token", "private/token",
+        ]
+        previously_exposed = [
+            ".ENV", ".env.example", "nested/.EnV.LoCaL", "host.env", "HOST.ENV", "ci-fleet.env",
+            "CI-FLEET.ENV", "nested/host.env", "nested/ci-fleet.env", "nested/HoSt.EnV",
+            "nested/Ci-FlEeT.eNv", "id.KEY", "id.kEy", "cert.PEM", "cert.PeM", "store.P12",
+            "store.PFX", "store.pFx", "nested/app.KEYSTORE", "app.KeYsToRe",
+            "Credentials/token", "nested/SeCrEtS/token", "PrIvAtE/token",
+        ]
+        allowed = ["README.md", "fleet.json", "scripts/validate.py", "host.env.example",
+                   "app.keystore.txt", "docs/private.md", "secrets-guide/token"]
         with tempfile.TemporaryDirectory() as directory:
-            fixture = Path(directory) / "standalone"
-            shutil.copytree(ROOT, fixture, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"))
-            (fixture / ".gitignore").write_text(
+            subprocess.run(["git", "init", "-q", "--template=", directory], check=True)
+            ignore = Path(directory) / ".gitignore"
+            paths = previously_ignored + previously_exposed
+            command = ["git", "-C", directory, "-c", "core.ignoreCase=false", "-c", "core.excludesFile=/dev/null",
+                       "check-ignore", "--", *paths, *allowed]
+            ignore.write_text(
                 ".env\n.env.*\n!.env.example\n*.key\n*.pem\n*.p12\n*.pfx\n*.keystore\n"
                 "credentials/\nsecrets/\nprivate/\n",
                 encoding="utf-8",
             )
-            self.assertEqual(
-                gitignore_misses_secret_paths(fixture),
-                [
-                    ".ENV",
-                    ".env.example",
-                    "host.env",
-                    "HOST.ENV",
-                    "ci-fleet.env",
-                    "CI-FLEET.ENV",
-                    "nested/host.env",
-                    "nested/ci-fleet.env",
-                    "id.KEY",
-                    "cert.PEM",
-                    "store.P12",
-                    "store.PFX",
-                    "nested/app.KEYSTORE",
-                    "Credentials/token",
-                ],
-            )
+            self.assertCountEqual(subprocess.check_output(command, text=True).splitlines(), previously_ignored)
+            # The runner copies the suite's .gitignore into ROOT. Adopters own their ignore rules.
+            if CANDIDATE_ROOT == ROOT or is_upstream_repository(ROOT):
+                shutil.copyfile(CANDIDATE_ROOT / ".gitignore", ignore)
+                self.assertCountEqual(subprocess.check_output(command, text=True).splitlines(), paths)
 
     def test_secret_bearing_tree_paths_are_rejected(self) -> None:
         validation = Validation()
@@ -2653,8 +2396,7 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(all("secret-bearing files are forbidden" in error for error in validation.errors), validation.errors)
 
     def test_local_validation_scans_committed_file_contents(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
-        self.assertTrue(scanner.is_file())
+        self.assertTrue(SCANNER.is_file())
         entrypoint = (ROOT / "scripts" / "local_validate.py").read_text(encoding="utf-8")
         self.assertIn("scan_committed_secrets.py", entrypoint)
         self.assertIn('"--commit"', entrypoint)
@@ -2666,76 +2408,167 @@ class PolicyTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("ghp_" + "x" * 20 + "\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(repository)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            for path in (repository / "scripts").iterdir():
+                path.write_text("clean\n")
+            result = scan_repository(repository)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("scripts/scan_committed_secrets.py:1", result.stderr)
         self.assertIn("scripts/validate.sh:1", result.stderr)
 
+    def traced_git(self, repository: Path) -> dict:
+        # The scanner discards inherited Git settings. Trace inside the Git process.
+        wrapper = repository / "git"
+        wrapper.write_text("""#!/bin/sh
+export GIT_TRACE="$0.trace"
+case "$*" in
+    *" cat-file --batch") tee -a "$0.requests" | "$REAL_GIT" "$@" ;;
+    *) exec "$REAL_GIT" "$@" ;;
+esac
+""")
+        wrapper.chmod(0o755)
+        return {**os.environ, "PATH": str(repository) + os.pathsep + os.environ["PATH"],
+                "REAL_GIT": shutil.which("git"), "GIT_INDEX_FILE": str(repository / "ignored-index")}
+
+    def test_scanner_batches_blob_reads_without_losing_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repository = Path(directory)
+            subprocess.run(["git", "init", "-q", str(repository)], check=True)
+            names = ["first", "second", "tab\tand\nnewline"]
+            for name in names:
+                (repository / name).write_bytes(b"binary\x00\n" + b"ghp_" + b"x" * 20)
+            subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
+            for name in names:
+                (repository / name).unlink()
+            trace = repository / "git.trace"
+            result = scan_repository(repository, env=self.traced_git(repository))
+            self.assertEqual(result.returncode, 1, result.stderr)
+            for name in names:
+                self.assertIn(f"{name}:2", result.stderr)
+            commands = trace.read_text()
+            self.assertEqual(commands.count("git cat-file"), 1)
+            self.assertIn("git cat-file --batch", commands)
+            self.assertEqual(len((repository / "git.requests").read_text().splitlines()), 1)
+            subprocess.run(["git", "-C", str(repository), "update-index", "--add", "--cacheinfo",
+                            "100644", "f" * 40, "missing"], check=True)
+            result = scan_repository(repository)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("missing or invalid Git blob", result.stderr)
+
+    def test_scanner_rejects_unmerged_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            git = ["git", "-C", directory]
+            subprocess.run([*git, "init", "-q"], check=True)
+            oid = subprocess.check_output([*git, "hash-object", "-w", "--stdin"], input=b"clean").strip()
+            subprocess.run([*git, "update-index", "--index-info"], check=True,
+                           input=b"100644 " + oid + b" 2\tconflict\n")
+            result = scan_repository(Path(directory))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("cannot scan unmerged entry", result.stderr)
+
+    def test_scanner_uses_one_batch_for_the_entire_range(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repository = Path(directory)
+            git = ["git", "-C", directory, "-c", "user.name=Policy Test", "-c", "user.email=policy@example.invalid"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "commit", "--allow-empty", "-qm", "base"], check=True)
+            base = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+            target = "ghp_" + "x" * 20
+            (repository / "link").symlink_to(target)
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-qm", "add link"], check=True)
+            first = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+            (repository / "copy.KEYSTORE").write_text(target, encoding="utf-8")
+            (repository / "other\tfile\n").write_text("second blob\n" + target, encoding="utf-8")
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-qm", "reuse blob"], check=True)
+            head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+            trace = repository / "git.trace"
+            result = scan_repository(repository, "--commit-range", f"{base}..{head}", env=self.traced_git(repository))
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn(f"{first}:link:1", result.stderr)
+            self.assertIn(f"{head}:link:1", result.stderr)
+            self.assertIn(f"{head}:copy.KEYSTORE:1", result.stderr)
+            self.assertIn(f"{head}:copy.KEYSTORE: forbidden secret-bearing path", result.stderr)
+            self.assertIn(f"{head}:other\tfile\n:2", result.stderr)
+            commands = trace.read_text()
+            self.assertEqual(commands.count("git cat-file"), 1)
+            self.assertIn("git cat-file --batch", commands)
+            blobs = subprocess.check_output([*git, "ls-tree", "--format=%(objectname)", head], text=True)
+            self.assertCountEqual((repository / "git.requests").read_text().splitlines(), set(blobs.splitlines()))
+
     def test_committed_secret_scanner_reads_symlink_blobs(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
             target = "ghp_" + "x" * 20
             (repository / target).write_text("clean\n", encoding="utf-8")
-            (repository / "secret-link").symlink_to(target)
-            subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(repository)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("secret-link:1", result.stderr)
+            (repository / "clean").write_text("clean\n")
+            for name, staged, working in (("staged-link", target, "clean"), ("working-link", "clean", target)):
+                link = repository / name
+                link.symlink_to(staged)
+                subprocess.run(["git", "-C", str(repository), "add", name], check=True)
+                link.unlink()
+                link.symlink_to(working)
+            result = scan_repository(repository)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("staged-link:1", result.stderr)
+        self.assertIn("working-link:1", result.stderr)
+
+    def test_scanner_requires_commit_objects_and_complete_ranges(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repository = Path(directory) / "full"
+            scanner_base(repository)
+            git = ["git", "-C", str(repository)]
+            subprocess.run([*git, "commit", "--allow-empty", "-qm", "head"], check=True)
+            subprocess.run([*git, "tag", "-a", "reviewed", "-m", "annotated"], check=True)
+            head, tree, tag = subprocess.check_output(
+                [*git, "rev-parse", "HEAD", "HEAD^{tree}", "refs/tags/reviewed"], text=True,
+            ).splitlines()
+            for option, value in (
+                ("--commit", tree), ("--commit", tag), ("--commit-range", tree),
+                ("--commit-range", f"{tag}..{head}"), ("--commit-range", f"{head}..{tree}"),
+            ):
+                with self.subTest(option=option, value=value):
+                    result = scan_repository(repository, option, value)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("require commit objects", result.stderr)
+            shallow = Path(directory) / "clone"
+            subprocess.run(["git", "clone", "-q", "--depth=1", repository.as_uri(), str(shallow)], check=True)
+            result = scan_repository(shallow, "--commit", head)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = scan_repository(shallow, "--commit-range", head)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("shallow", result.stderr)
 
     def test_committed_secret_scanner_reads_every_commit_in_range(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
-            subprocess.run(["git", "init", "-q", str(repository)], check=True)
-            subprocess.run(["git", "-C", str(repository), "config", "user.name", "Policy Test"], check=True)
-            subprocess.run(["git", "-C", str(repository), "config", "user.email", "policy@example.invalid"], check=True)
-            (repository / "README.md").write_text("clean\n", encoding="utf-8")
-            subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
-            subprocess.run(["git", "-C", str(repository), "commit", "-qm", "base"], check=True)
-            base = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
+            base = scanner_base(repository)
             leak = repository / "temporary-leak.txt"
             leak.write_text("ghp_" + "x" * 20 + "\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
             subprocess.run(["git", "-C", str(repository), "commit", "-qm", "add leak"], check=True)
             leaked = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
-            leak.unlink()
+            renamed = repository / "renamed\tfile.txt"
+            leak.rename(renamed)
+            subprocess.run(["git", "-C", str(repository), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(repository), "commit", "-qm", "rename leak"], check=True)
+            renamed.unlink()
             subprocess.run(["git", "-C", str(repository), "add", "-u"], check=True)
             subprocess.run(["git", "-C", str(repository), "commit", "-qm", "remove leak"], check=True)
             head = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
-            for revision in (f"{base}..{head}", head, f"{head}..{leaked}"):
+            for revision in (f"{base}..{head}", head, f"{head}..{leaked}", f"{leaked}..{leaked}"):
                 with self.subTest(revision=revision):
-                    result = subprocess.run(
-                        [sys.executable, str(scanner), "--repository", str(repository), "--commit-range", revision],
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                    )
+                    result = scan_repository(repository, "--commit-range", revision)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("temporary-leak.txt:1", result.stderr)
+                    if revision.endswith(head):
+                        self.assertIn("renamed\tfile.txt:1", result.stderr)
 
     def test_committed_secret_scanner_rejects_historical_forbidden_paths(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
-            subprocess.run(["git", "init", "-q", str(repository)], check=True)
-            subprocess.run(["git", "-C", str(repository), "config", "user.name", "Policy Test"], check=True)
-            subprocess.run(["git", "-C", str(repository), "config", "user.email", "policy@example.invalid"], check=True)
-            (repository / "README.md").write_text("clean\n", encoding="utf-8")
-            subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
-            subprocess.run(["git", "-C", str(repository), "commit", "-qm", "base"], check=True)
-            base = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
+            base = scanner_base(repository)
             keystore = repository / "app.keystore"
             keystore.write_bytes(b"fixture")
             forbidden = repository / ".env"
@@ -2747,18 +2580,12 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(repository), "add", "-u"], check=True)
             subprocess.run(["git", "-C", str(repository), "commit", "-qm", "remove forbidden path"], check=True)
             head = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(repository), "--commit-range", f"{base}..{head}"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            result = scan_repository(repository, "--commit-range", f"{base}..{head}")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(".env: forbidden secret-bearing path", result.stderr)
         self.assertIn("app.keystore: forbidden secret-bearing path", result.stderr)
 
     def test_committed_secret_scanner_reads_nested_repository_prefix(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
             nested = repository / "config"
@@ -2766,17 +2593,12 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
             (nested / "fleet.json").write_text("ghp_" + "x" * 20 + "\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(nested)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            (nested / "fleet.json").write_text("clean\n")
+            result = scan_repository(nested)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("fleet.json:1", result.stderr)
 
     def test_committed_secret_scanner_reads_unstaged_tracked_edits(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
@@ -2784,12 +2606,7 @@ class PolicyTests(unittest.TestCase):
             tracked.write_text("clean\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
             tracked.write_text("ghp_" + "x" * 20 + "\n", encoding="utf-8")
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(repository)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            result = scan_repository(repository)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("fleet.json:1", result.stderr)
 
@@ -2805,8 +2622,9 @@ class PolicyTests(unittest.TestCase):
             "clone(policy_repository, args.policy, policy",
             'policy / "scripts/scan_committed_secrets.py"',
             'heads = list(dict.fromkeys((args.source, report["reviewed_head"])))',
-            '"rev-list", "--reverse", args.base + ".." + head',
+            '"rev-list", "--reverse", revision',
             "commits.append(head)",
+            '"--repository", str(source), "--commit-range", revision',
             '"--repository", str(source), "--commit", commit',
         ):
             self.assertIn(required, entrypoint)
@@ -2820,30 +2638,31 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(any("duplicate object key: ci-01" in error for error in validation.errors), validation.errors)
 
     def test_strict_mode_rejects_unchanged_example(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         project = first_project(config)
         config["organization"]["slug"] = "example-org"
         config["runner_pools"][project["ci_pool"]]["allowed_repositories"] = ["example-org/example-app"]
         project["repository"] = "example-org/example-app"
         self.assert_rejected(config, "replace the example organization", strict=True)
+        self.assert_rejected(config, "replace the example repository", strict=True)
 
     def test_nonstandard_ci_entrypoint_is_rejected(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         first_project(config)["ci_contract"]["aggregate_entrypoints"]["fast"] = "npm test"
         self.assert_rejected(config, "standard aggregate fast entrypoint")
 
     def test_job_ceiling_above_five_minutes_is_rejected(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         first_project(config)["ci_contract"]["max_job_minutes"] = 10
         self.assert_rejected(config, "five-minute hard job ceiling")
 
     def test_shard_target_must_reserve_startup_time(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         first_project(config)["ci_contract"]["shard_target_minutes"] = 5
         self.assert_rejected(config, "reserve startup time")
 
     def test_standard_task_plan_path_is_required(self) -> None:
-        config = copy.deepcopy(reference_config())
+        config = reference_config()
         first_project(config)["ci_contract"]["task_plan"] = "ci/custom.json"
         self.assert_rejected(config, "standard task-plan path")
 
@@ -2868,6 +2687,149 @@ class PolicyTests(unittest.TestCase):
             positions.append(guide.index(value))
         self.assertEqual(positions, sorted(positions))
         self.assertNotIn("git fetch template '+refs/tags/", guide)
+
+
+    def test_explicit_evidence_requires_an_object_in_each_position(self):
+        fleet, name, active, pending = self.pending_rollout()
+        del fleet["controllers"][name]["docker_network_policy"]
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.json"
+            config.write_text(json.dumps(fleet))
+            command = [sys.executable, str(ROOT / "scripts/validate.py"), "--strict", "--skip-path-scan",
+                       "--config", str(config), "--previous-config", str(config)]
+            subprocess.run(command, check=True)
+            for previous in ("", "previous-"):
+                for prefix, records in (("", active), ("next-engine-", pending)):
+                    option = "--" + previous + prefix + "rollout-evidence"
+                    path = Path(directory) / (option[2:] + ".json")
+                    data = {"schema_version": 1, "status_reporting_engine_capabilities": records}
+                    for raw, error in (
+                        (None, "file not found"), ("null", "must be an object"),
+                        ('{"schema_version":1,"schema_version":1}', "duplicate object key"),
+                        (json.dumps({**data, "schema_version": True}), "schema_version: must equal 1"),
+                        (json.dumps({**data, "status_reporting_engine_capabilities": {}}),
+                         "remove the sidecar" if prefix else None),
+                        (json.dumps(data), None),
+                    ):
+                        with self.subTest(option=option, raw=raw):
+                            if raw is not None:
+                                path.write_text(raw)
+                            result = subprocess.run([*command, option, str(path)], capture_output=True, text=True)
+                            self.assertEqual(result.returncode, int(error is not None), result.stderr)
+                            if error:
+                                self.assertEqual(result.stderr.count(error), 1, result.stderr)
+                            self.assertNotIn("Traceback", result.stderr)
+
+    def test_default_pending_file_and_repository_schema_must_be_regular_json_objects(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            shutil.copy2(ROOT / "scripts/validate.py", root / "scripts")
+            initialize_sample(root / "fleet.json")
+            (root / "engine-rollout-evidence.json").write_text(
+                '{"schema_version":1,"status_reporting_engine_capabilities":{}}')
+            schema = root / "fleet.schema.json"
+            pending = root / "next-engine-rollout-evidence.json"
+            command = [sys.executable, str(root / "scripts/validate.py"), "--strict"]
+            for raw in ("null", "[]"):
+                schema.write_text(raw)
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("fleet.schema.json: must be an object", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+            shutil.copy2(ROOT / "fleet.schema.json", schema)
+            subprocess.run(command, check=True)
+            pending.symlink_to("missing")
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("symlinked JSON files are forbidden", result.stderr)
+            pending.unlink()
+            pending.write_text("null")
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertIn("next-engine-rollout-evidence.json: must be an object", result.stderr)
+
+    def test_malformed_inventory_collects_field_errors_before_rollout(self):
+        previous, _, active, _ = self.pending_rollout()
+        current = copy.deepcopy(previous)
+        current["$schema"] = []
+        current["schema_version"] = 3.0
+        pool = current["runner_pools"]["trusted-ci"]
+        pool.update(routing_labels=[{}], allowed_repositories=[[]])
+        current["runner_pools"]["broken"] = None
+        first_project(current).update(ci_pool="broken", deployments=[[]])
+        current["environments"]["production"].update(host_group=[], required_secret_names=[{}])
+        result = self.rollout_cli(previous, current, active, active)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        for field in ("$.$schema", "$.schema_version", "routing_labels[0]", "allowed_repositories[0]",
+                      "$.runner_pools.broken", "deployments[0]", "production.host_group", "required_secret_names[0]"):
+            self.assertIn(field + ":", result.stderr)
+        result = self.rollout_cli(previous, 42, active, active)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("$: must be an object", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_null_predecessor_policy_cannot_establish_prior_capability(self):
+        fleet, name, active, _ = self.pending_rollout()
+        for field in ("docker_network_policy", "status_reporting"):
+            if field == "status_reporting":
+                first_controller(fleet).pop("docker_network_policy")
+                first_controller(fleet)[field] = {"enabled": False, "config_file": "/etc/ci-fleet/monitoring.env"}
+            previous = copy.deepcopy(fleet)
+            first_controller(previous)[field] = None
+            result = self.rollout_cli(previous, fleet, {}, active)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"previous.controllers.{name}.{field}: must be an object", result.stderr)
+            result = self.rollout_cli(fleet, fleet, active, active)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_registry_addresses_are_rejected(self):
+        fleet, _, _, _ = self.pending_rollout()
+        fleet["organization"]["registry"] = "192.0.2.10/sample"
+        first_project(fleet)["image"] = "192.0.2.10/sample/app"
+        errors = errors_for(fleet)
+        for fragment in (".registry: use a registry name", ".image: use a registry name"):
+            self.assertTrue(any(fragment in error for error in errors), errors)
+
+    def test_initializer_rejects_default_group_and_symlinks_and_publishes_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "fleet.json"
+            command = [str(ROOT / "scripts/init.sh"), *IMAGE_ARGS, "--organization", "sample-org",
+                       "--project", "sample-app", "--engine-ref", "1" * 40, "--output", str(output)]
+            result = subprocess.run([*command, "--runner-group", "default"], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("runner_group: must use a non-default runner group", result.stderr)
+            self.assertFalse(output.exists())
+            target = output.with_name("target")
+            output.symlink_to(target)
+            for extra in ([], ["--force"]):
+                result = subprocess.run(command + extra, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("symlink", result.stderr)
+                self.assertTrue(output.is_symlink())
+                self.assertFalse(target.exists())
+            output.unlink()
+            # Both writers must reach validation before either can publish.
+            scripts = Path(directory) / "scripts"
+            shutil.copytree(ROOT / "scripts", scripts)
+            (scripts / "validate.sh").write_text("""#!/bin/bash
+touch "$0.$$.ready"
+for _ in {1..200}; do
+    ready=("$0".*.ready)
+    if (( ${#ready[@]} == 2 )); then exec "$REAL_VALIDATOR" "$@"; fi
+    sleep .025
+done
+exit 1
+""")
+            command[0] = str(scripts / "init.sh")
+            env = {**os.environ, "REAL_VALIDATOR": str(ROOT / "scripts/validate.sh")}
+            writers = [subprocess.Popen([*command, "--location", location], stderr=subprocess.PIPE, text=True, env=env)
+                       for location in ("first", "second")]
+            errors = [writer.communicate()[1] for writer in writers]
+            self.assertCountEqual([writer.returncode for writer in writers], [0, 1], errors)
+            winner = 0 if writers[0].returncode == 0 else 1
+            self.assertIn("--force", errors[1 - winner])
+            self.assertEqual(first_controller(json.loads(output.read_bytes()))["location"], ("first", "second")[winner])
 
 
 if __name__ == "__main__":

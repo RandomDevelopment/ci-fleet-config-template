@@ -9,6 +9,13 @@ Check your committed `TEMPLATE_RELEASE`, `template-compatibility.json` and
 `fleet.json`. For an installed controller, also verify its applied
 configuration, runtime engine and executing manager before planning host work.
 
+If the installed baseline supports bootstrap, use its reviewed engine
+revision for [owner-authorized GitHub App bootstrap and verification](../README.md#owner-authorized-github-app-bootstrap).
+Before reporting consumer readiness, obtain separate
+[live runner-group admission evidence](#live-runner-group-admission) using the
+read-only observer on an authorized operator machine, even after bootstrap
+verification succeeds.
+
 | Existing baseline | Start here |
 | --- | --- |
 | Published `v1.0.0` | Verify the [published v1.0.0 record](RELEASE.md#published-v100-release) and use the [verified release import](#github-template-repositories-have-no-fork-ancestry) for a published target. |
@@ -29,6 +36,19 @@ template specification.
 For validation policy changes, use [hosted cutover and rollback](#local-validation-and-hosted-cutover).
 For recurring published updates, see [weekly update PRs](#weekly-template-update-prs).
 
+If you kept the v1.0.0 release record and imported individual fixes, run the
+[selective adoption check](LOCAL-VALIDATION.md#check-a-selective-v100-adoption)
+alongside your existing checks. Keep the release record and both rollout
+evidence files unchanged during the import.
+
+Before importing the development validator, check your inventory. The names
+`development`, `staging` and `production` must match their host group class.
+Production by name or class requires manual deployment and approval. Each
+pool needs a distinct non-default runner group. Controllers in a pool can
+share routing labels, but two pools cannot claim the same label. Check the
+workflows that select those labels before renaming one. Remove case-only
+duplicates from each pool's repository allowlist.
+
 ## Which version are you changing?
 
 | Version | Where to look | What it governs |
@@ -42,14 +62,18 @@ deployer has its own independent core pin.
 
 ## Template releases are versioned
 
-This template publishes tagged releases. Record the release you started
-from **in versioned repository data** — a `TEMPLATE_RELEASE` file at the
-repository root containing the tag name and its reviewed 40-hex object
-ID, one per line — and review release notes when updating. Keeping the
-reviewed object ID in Git means every clone and every maintainer shares
-the same rewrite-detection baseline; a local-only ref cannot do that.
-Treat template files as vendored code: update them deliberately, not
-casually.
+Commit one release tag and its reviewed 40-hex annotated tag object ID per
+line in `TEMPLATE_RELEASE` at the repository root. Keep entries in increasing
+version order without blank lines so every clone can check for rewrites. Review the release notes
+before each update.
+
+Before a first import, obtain the expected object ID and commit independently
+of the fetched ref. Check that the release is published, stable and newer
+than your recorded version. Verify the annotation names that exact tag and
+points directly to the expected commit. Match the engine and any separate
+deployer identity to the release notes and compatibility record. Stop on any
+missing or conflicting evidence. See the [published identities](RELEASE.md)
+for `v1.0.0` and `v1.1.0`.
 
 The initial [`v1.0.0` release](https://github.com/RandomDevelopment/ci-fleet-config-template/releases/tag/v1.0.0) was published on September 2, 2026. Its annotated tag object is `0e54aaa09d0565ce103035f213953639fc068a73`, peeling to template commit `cf4a4d143540e0c70e1f301061038bbf95f04398`. See [release evidence and the historical preparation record](RELEASE.md). `template-compatibility.json` records the historical preparation state committed before publication. Keep that record and the released commit unchanged. Verify the tag object using the procedure below before adopting it.
 
@@ -57,119 +81,195 @@ If a published release is wrong, leave its tag object untouched, publish a new h
 
 ## GitHub template repositories have no fork ancestry
 
-A repository created with GitHub's "Use this template" button is **not**
-a fork: it has no git ancestry link to the template, so
-`git pull upstream` does not work and GitHub will never offer sync PRs.
-Updating is an explicit operation:
+A repository created with GitHub's "Use this template" button has independent
+history. A merge with a template parent puts upstream commits into the
+adopter's `base..head` checks, including historical subjects that fail the
+commit rules. Squashing later still leaves the original reviewed range to
+check. Import the reviewed snapshot on a fresh branch at the actual adopter
+base. Avoid cherry-picking a tag range or replaying patches, which can miss
+merge results.
 
-1. Start from a clean tree — no uncommitted or unstaged changes,
-   especially to `fleet.json`, `engine-rollout-evidence.json`, or the optional
-   `next-engine-rollout-evidence.json`; the
-   procedure restores adopter-owned files from the recorded pre-merge
-   commit and would silently discard an uncommitted edit. Then add the
-   template as a remote and fetch its tags into that remote's tracking
-   namespace. `--no-tags` prevents Git from also creating adopter-visible
-   tags. A retargeted upstream tag
-   updates a `refs/remotes/*` ref silently, so verify the reviewed
-   object ID yourself before using any previously fetched tag ref:
+Run one block at a time in the same fresh Bash session at the adopter
+repository root. Keep these instructions outside the checkout. If the shell
+exits on an error, stop and follow the recovery instructions in step 4.
+
+1. Start with a clean tree. Restoring the committed configuration and
+   evidence would overwrite local edits. Fetch only the reviewed tag into
+   a temporary ref. `--no-tags` keeps it out of the
+   adopter's tag namespace.
 
    ```bash
-   # Hard stop on any uncommitted state; a dirty tree would be silently
-   # overwritten by the adopter-owned state restore below.
-   test -z "$(git status --porcelain)" || { echo "clean the tree first" >&2; exit 1; }
-   # one-time setup; on later runs require the existing remote to be the
-   # template, not an unrelated remote that happens to share the name:
-   if ! git remote get-url template 2>/dev/null; then
-     git remote add template https://github.com/RandomDevelopment/ci-fleet-config-template.git
-   fi
-   test "$(git remote get-url template)" = \
-     "https://github.com/RandomDevelopment/ci-fleet-config-template.git" || \
+   set -euo pipefail
+   state=$(git status --porcelain)
+   test -z "$state" || { echo "clean the tree first" >&2; exit 1; }
+   template_url="https://github.com/RandomDevelopment/ci-fleet-config-template.git"
+   git remote get-url template >/dev/null 2>&1 || {
+     test "$?" -eq 2 || exit 1  # Only a missing remote permits setup.
+     git remote add template "$template_url"
+   }
+   remote=$(git remote get-url template)
+   test "$remote" = "$template_url" || \
      { echo "remote 'template' points elsewhere; refusing to continue" >&2; exit 1; }
 
-   # Capture the tag as data and constrain its format. Never interpolate
-   # an unvalidated tag into shell commands: Git permits metacharacters
-   # in tag names, which would execute before the release is reviewed.
-   # Replace this placeholder with the reviewed release tag, such as v1.1.0.
-   NEW_TAG=REPLACE_WITH_REVIEWED_TAG
-   [[ "$NEW_TAG" =~ ^[0-9A-Za-z][0-9A-Za-z._/-]{0,127}$ ]] || exit 1
+   # Replace the placeholder with a reviewed stable tag, such as v1.1.0.
+   NEW_TAG='REPLACE_WITH_REVIEWED_TAG'
+   part='(0|[1-9][0-9]*)'
+   [[ "$NEW_TAG" =~ ^v$part\.$part\.$part$ ]] || exit 1
 
-   # The trusted baseline is the committed TEMPLATE_RELEASE file, shared
-   # by every clone. For v1.0.0 and v1.1.0, always use their published object
-   # IDs, including on a first import with no matching TEMPLATE_RELEASE entry. Fetch
-   # into a temporary ref and compare before trusting it.
-   PRIOR_TAG_OID="$(awk -v t="$NEW_TAG" '$1 == t {print $2}' TEMPLATE_RELEASE 2>/dev/null || true)"
+   # Pin both original releases even on the first import.
+   PRIOR_TAG_OID=""
+   test ! -L TEMPLATE_RELEASE
+   if [[ -e TEMPLATE_RELEASE ]]; then
+     test -f TEMPLATE_RELEASE
+     PRIOR_TAG_OID="$(awk -v t="$NEW_TAG" '$1 == t {print $2}' TEMPLATE_RELEASE)"
+   fi
    if [ "$NEW_TAG" = v1.0.0 ]; then
      PRIOR_TAG_OID=0e54aaa09d0565ce103035f213953639fc068a73
    fi
    if [ "$NEW_TAG" = v1.1.0 ]; then
      PRIOR_TAG_OID=a963f867ca5f9a968d7cb57088870e7cd8f5824e
    fi
-   git update-ref -d refs/tmp/template-tag-check 2>/dev/null || true
-   if ! git fetch --no-tags template "refs/tags/$NEW_TAG:refs/tmp/template-tag-check"; then
-     echo "tag $NEW_TAG not found upstream" >&2; exit 1
-   fi
-   # Compare the raw tag object (catches re-signing/message rewrites of
-   # annotated tags that still point at the same commit); peel separately
-   # for the merge source, which must be a commit.
+   git update-ref -d refs/tmp/template-tag-check
+   trap 'git update-ref -d refs/tmp/template-tag-check' EXIT
+   git fetch --no-tags template "refs/tags/$NEW_TAG:refs/tmp/template-tag-check"
    NEW_TAG_OID="$(git rev-parse refs/tmp/template-tag-check)"
-   MERGE_SOURCE="$(git rev-parse 'refs/tmp/template-tag-check^{commit}')"
    if [ -n "$PRIOR_TAG_OID" ] && [ "$NEW_TAG_OID" != "$PRIOR_TAG_OID" ]; then
-     # Fail closed: do not promote the rewritten tag; stop and review upstream.
-     git update-ref -d refs/tmp/template-tag-check
      echo "template tag $NEW_TAG was rewritten upstream; refusing to use it" >&2
      exit 1
    fi
+   MERGE_SOURCE="$(git rev-parse --verify "$NEW_TAG_OID^{commit}")"
+   identity=$(git for-each-ref --format='%(objectname) %(objecttype) %(tag) %(type) %(object)' \
+     refs/tmp/template-tag-check)
+   test "$identity" = "$NEW_TAG_OID tag $NEW_TAG commit $MERGE_SOURCE" || {
+     echo "expected an annotated $NEW_TAG tag pointing directly to a commit" >&2
+     exit 1
+   }
    git update-ref -d refs/tmp/template-tag-check
+   trap - EXIT
+   printf 'Tag object %s, commit %s\n' "$NEW_TAG_OID" "$MERGE_SOURCE" >&2
    ```
 
-2. Record the adopter commit, then merge the target template release
-   without committing. The explicit unrelated-history flag is required
-   on the first update and harmless after the first merge establishes
-   common ancestry:
+   Compare the raw tag object and peeled commit with the independently
+   reviewed release record. Stop here if you only need to verify a baseline.
+   For an import, require a newer stable version. GNU `sort -V` compares
+   version numbers so `v1.10.0` follows `v1.9.0`.
 
    ```bash
-   ADOPTER_HEAD="$(git rev-parse HEAD)"
-   git merge --no-ff --no-commit --allow-unrelated-histories \
-     "$MERGE_SOURCE"
+   record=$(git ls-files -- TEMPLATE_RELEASE)
+   separator=''
+   if [[ -n "$record" ]]; then
+     tags=$(awk '{print $1}' TEMPLATE_RELEASE)
+     printf '%s\n' "$tags" "$NEW_TAG" | LC_ALL=C sort -V -C -u || {
+       echo "TEMPLATE_RELEASE must contain strictly increasing releases" >&2
+       exit 1
+     }
+     # Keep trailing newlines through Bash command substitution.
+     previous=$(cat TEMPLATE_RELEASE && printf .)
+     previous=${previous%.}
+     if [[ -n "$previous" && "$previous" != *$'\n' ]]; then separator=$'\n'; fi
+   else
+     test ! -e TEMPLATE_RELEASE
+   fi
    ```
 
-   If Git reports conflicts, leave the merge in progress and continue.
-   Whether or not it conflicted, restore the adopter-owned configuration
-   from the recorded pre-merge commit. Preserve rollout evidence from that
-   commit when it exists; otherwise keep the evidence introduced by the new
-   template release. Then resolve and stage every other conflict:
+2. For a published release, protect the existing release history and updater
+   settings. Add your private delivery files, customized workflows and other
+   [owned paths](#import-ownership-for-engine-specification-updates), including
+   the preserve list in `.github/template-updater.json`.
 
    ```bash
+   ADOPTER_PATHS=(TEMPLATE_RELEASE .github/template-updater.json)
+   ```
+
+   **Stage the snapshot** for either import path. Set `TEMPLATE_BASE` to the
+   exact template commit last imported. For a release, verify the recorded
+   tag object and use its peeled commit. If you later imported an unpublished
+   snapshot, use its reviewed commit instead. For a repository created from
+   a template, recover the original source SHA even on the first update.
+   Stop if you cannot establish which snapshot you copied.
+
+   Only an adopter that has never copied template files can use `none`.
+   That gives Git an empty template tree for the first comparison. The
+   validation base stays at the actual adopter commit in every case.
+   `git merge-recursive` applies the three-way result to the index and
+   working tree without adding a merge parent. It leaves overlapping edits
+   for you to resolve.
+
+   ```bash
+   ADOPTER_HEAD="$(git rev-parse HEAD)" || exit 1
+   merge_head=$(git rev-parse --git-path MERGE_HEAD) || exit 1
+   test ! -e "$merge_head" || exit 1
+   TEMPLATE_BASE=REPLACE_WITH_PRIOR_TEMPLATE_COMMIT
+   if [ "$TEMPLATE_BASE" = none ]; then
+     test ! -e TEMPLATE_RELEASE || exit 1
+     TEMPLATE_BASE="$(git mktree </dev/null)" || exit 1
+   else
+     [[ "$TEMPLATE_BASE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+     git fetch --no-tags template "$TEMPLATE_BASE" || exit 1
+     fetched=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || exit 1
+     test "$fetched" = "$TEMPLATE_BASE" || exit 1
+   fi
+   [[ "$MERGE_SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+   TEMPLATE_TREE="$(git rev-parse --verify "$MERGE_SOURCE^{tree}")" || exit 1
+   SNAPSHOT_MESSAGE=(-m "chore: import reviewed template snapshot"
+     --trailer "Template-base: $TEMPLATE_BASE"
+     --trailer "Template-commit: $MERGE_SOURCE"
+     --trailer "Template-tree: $TEMPLATE_TREE")
+   git merge-recursive "$TEMPLATE_BASE" -- "$ADOPTER_HEAD" "$MERGE_SOURCE" || {
+     test "$?" = 1 || exit 1
+     conflicts=$(git ls-files -u) || exit 1
+     test -n "$conflicts" || exit 1
+   }
+   for path in "${ADOPTER_PATHS[@]}"; do
+     entry=$(git ls-tree "$ADOPTER_HEAD" -- "$path") || exit 1
+     if [[ -n "$entry" ]]; then
+       git restore --source="$ADOPTER_HEAD" --staged --worktree -- "$path" || exit 1
+     else
+       git rm -r -f --ignore-unmatch -- "$path" || exit 1
+     fi
+   done
+   git diff --cached --exit-code "$ADOPTER_HEAD" -- "${ADOPTER_PATHS[@]}" || exit 1
+   ```
+
+   For a published release, restore the adopter configuration and rollout
+   evidence. Keep the release's initial active evidence if the adopter has
+   none. Preserve the absence of pending evidence. Confirm any missing
+   path separately because `git cat-file` can also fail on a read error.
+
+   ```bash
+   require_absent() {
+     entry=$(git ls-tree "$ADOPTER_HEAD" -- "$1")
+     test -z "$entry"
+   }
    git restore --source="$ADOPTER_HEAD" --staged --worktree -- fleet.json
+   active_source=$ADOPTER_HEAD
    if git cat-file -e "$ADOPTER_HEAD:engine-rollout-evidence.json" 2>/dev/null; then
      git restore --source="$ADOPTER_HEAD" --staged --worktree -- engine-rollout-evidence.json
+   else
+     require_absent engine-rollout-evidence.json
+     active_source=$MERGE_SOURCE
    fi
    if git cat-file -e "$ADOPTER_HEAD:next-engine-rollout-evidence.json" 2>/dev/null; then
      git restore --source="$ADOPTER_HEAD" --staged --worktree -- next-engine-rollout-evidence.json
+   else
+     require_absent next-engine-rollout-evidence.json
+     git rm -f --ignore-unmatch -- next-engine-rollout-evidence.json
    fi
    git status --short
    ```
 
-   If the release keeps the same `schema_version`, prove the adopter-owned
-   configuration and rollout evidence still have no staged changes:
+   Resolve and stage every remaining conflict. Check the staged files
+   against their sources before any schema migration.
 
    ```bash
-   git diff --cached --exit-code "$ADOPTER_HEAD" -- fleet.json
-   if git cat-file -e "$ADOPTER_HEAD:engine-rollout-evidence.json" 2>/dev/null; then
-     git diff --cached --exit-code "$ADOPTER_HEAD" -- engine-rollout-evidence.json
-   else
-     git diff --cached --exit-code "$MERGE_SOURCE" -- engine-rollout-evidence.json
-   fi
-   if git cat-file -e "$ADOPTER_HEAD:next-engine-rollout-evidence.json" 2>/dev/null; then
-     git diff --cached --exit-code "$ADOPTER_HEAD" -- next-engine-rollout-evidence.json
-   fi
+   conflicts=$(git ls-files --unmerged)
+   test -z "$conflicts"
+   git diff --cached --exit-code "$ADOPTER_HEAD" -- fleet.json next-engine-rollout-evidence.json "${ADOPTER_PATHS[@]}"
+   git diff --cached --exit-code "$active_source" -- engine-rollout-evidence.json
    ```
 
-3. Review the complete staged result — including any changes the merge
-   brings to `scripts/validate.sh`, the validator, or migration sources —
-   **before** executing anything the merge introduced. An erroneous or
-   compromised release must never run code in your environment
-   unreviewed:
+3. Review the complete staged result, including workflows, `scripts/validate.sh`,
+   the validator and migration sources, **before** running any imported code.
 
    ```bash
    git diff --cached
@@ -177,26 +277,39 @@ Updating is an explicit operation:
    ```
 
    If the release changes `schema_version`, run the now-reviewed target
-   release's migration tooling while this template merge is still
+   release's migration tooling while this import is still
    pending, then stage and review the mechanical `fleet.json` migration.
-4. Validate, record the reviewed release in `TEMPLATE_RELEASE` (the
-   verified tag and object ID), and commit:
+4. Only after review, validate the staged result and record the verified
+   tag and object ID. If writing, staging or committing fails, undo only
+   the release record change.
 
    ```bash
+   git diff --exit-code
+   git diff --cached --exit-code "$ADOPTER_HEAD" -- TEMPLATE_RELEASE
+   test ! -L TEMPLATE_RELEASE
+   if [[ -z "$record" ]]; then test ! -e TEMPLATE_RELEASE; fi
    ./scripts/validate.sh --strict
-   printf '%s %s\n' "$NEW_TAG" "$NEW_TAG_OID" >> TEMPLATE_RELEASE
-   git add TEMPLATE_RELEASE
-   git commit
+   if ! { printf '%s%s %s\n' "$separator" "$NEW_TAG" "$NEW_TAG_OID" >> TEMPLATE_RELEASE &&
+          git add TEMPLATE_RELEASE &&
+          git commit "${SNAPSHOT_MESSAGE[@]}"; }; then
+     # Recover the working copy even if another process holds the index lock.
+     if [[ -n "$record" ]]; then
+       printf '%s' "$previous" > TEMPLATE_RELEASE
+     else
+       rm -f -- TEMPLATE_RELEASE
+     fi
+     git reset -q "$ADOPTER_HEAD" -- TEMPLATE_RELEASE
+     exit 1
+   fi
    ```
 
-   Run the [complete local suite](LOCAL-VALIDATION.md) against the committed
-   result, using the recorded pre-merge adopter commit as the base. Include the
-   original reviewed head when validating an applied merge or squash commit.
-   The focused strict check above does not replace this exact-source result.
-   Preserve existing required checks until the deliberate cutover below.
+   On failure, inspect `git status` and both staged and unstaged diffs.
+   Save any resolutions you need outside the checkout. Check the branch
+   tip and release record against the starting commit. Correct the cause
+   and retry in a clean checkout of that commit. Snapshot imports leave
+   no merge for `git merge --abort` to undo.
 
-   Do not cherry-pick or format-patch a tag range: either can omit
-   intermediate or merge-result changes.
+   [Check the committed import](#check-the-committed-import) before merging.
 
 ### Import an unpublished reviewed revision
 
@@ -220,49 +333,61 @@ test "$(git remote get-url template)" = \
 git fetch --no-tags template "$REVIEWED_TEMPLATE_COMMIT" || exit 1
 MERGE_SOURCE="$(git rev-parse 'FETCH_HEAD^{commit}')"
 test "$MERGE_SOURCE" = "$REVIEWED_TEMPLATE_COMMIT" || exit 1
-ADOPTER_HEAD="$(git rev-parse HEAD)"
-git merge --no-ff --no-commit --allow-unrelated-histories "$MERGE_SOURCE"
-```
-
-Continue only after a successful merge or ordinary merge conflicts. Stop on
-other Git errors. Preserve these adopter-owned paths, including their absence.
-Add your extra owned delivery files and customized workflows to the array
-before running it. Use the same ownership list as `.github/template-updater.json`
-when that file exists; do not replace application delivery workflows with the
-template's workflows.
-
-```bash
 ADOPTER_PATHS=(fleet.json engine-rollout-evidence.json next-engine-rollout-evidence.json
   TEMPLATE_RELEASE .github/template-updater.json)
-for path in "${ADOPTER_PATHS[@]}"; do
-  if git cat-file -e "$ADOPTER_HEAD:$path" 2>/dev/null; then
-    git restore --source="$ADOPTER_HEAD" --staged --worktree -- "$path" || exit 1
-  else
-    git rm -r -f --ignore-unmatch -- "$path" || exit 1
-  fi
-done
+```
+
+Add your other [owned paths](#import-ownership-for-engine-specification-updates)
+and the updater's preserve list to this array. Run only the **Stage the
+snapshot** block in [step 2](#github-template-repositories-have-no-fork-ancestry),
+starting at `ADOPTER_HEAD`. Keep the array above so that even absent rollout
+evidence stays absent. Resolve and stage every remaining conflict.
+
+```bash
 git diff --cached --exit-code "$ADOPTER_HEAD" -- "${ADOPTER_PATHS[@]}" || exit 1
 git diff --cached
 git status --short
 ```
 
-Resolve and stage every remaining conflict. Review all imported scripts,
-workflows, schema and compatibility changes before executing them. An older
+Review all imported scripts, workflows, schema and compatibility changes
+before executing them. An older
 adopter with no active evidence file may need a separately reviewed empty
 schema-version-1 evidence record before validation. Do not copy capability
 attestations from another controller. Run the reviewed policy/updater tests,
 `./scripts/validate.sh --strict`, and
-`python3 scripts/test_core_compatibility.py`, then commit the reviewed merge:
+`python3 scripts/test_core_compatibility.py`, then commit the reviewed snapshot.
 
 ```bash
 git status --short
-git commit
+git commit "${SNAPSHOT_MESSAGE[@]}" || exit 1
 ```
 
-Open an adopter PR recording the reviewed template SHA and documentation impact.
-Require a complete exact-head local result, independent review and every check
-still required by the current policy before merging. This import changes
-repository support only; engine selection, host activation and production
+### Check the committed import
+
+For either path, verify the sole parent and inspect the same range that
+the commit policy checks. It should contain just the new snapshot commit.
+
+```bash
+test "$(git show -s --format=%P HEAD)" = "$ADOPTER_HEAD" || exit 1
+git log --reverse --format=fuller "$ADOPTER_HEAD..HEAD"
+```
+
+Record the prior template baseline, reviewed source commit and tree,
+published tag and object ID when applicable, and documentation impact in
+the adopter PR. Retain these identities through a squash so the next manual
+update can use the exact source snapshot as its three-way baseline.
+
+If you import the snapshot tests in `scripts/test_release_update.py`, pin
+an independently reviewed suite that includes this guide's snapshot steps.
+Adopter tests read the suite's copy of `docs/UPDATING.md`. An older guide
+that only describes merging histories cannot run these tests.
+
+Run the [complete local suite](LOCAL-VALIDATION.md#run-the-complete-suite)
+on the committed PR head with the actual adopter `ADOPTER_HEAD` as
+`--base` and `--main`. For an applied merge or squash, validate the applied
+commit against its actual first parent and include the original PR head
+with `--reviewed-head`. Require matching trees, independent review and all
+existing required checks. Engine selection, host activation and production
 approval remain separate steps.
 
 ## Local validation and hosted cutover
@@ -317,13 +442,10 @@ relying on it, and confirm hosted execution is actually available. A hosted
 outage can leave that old path blocked. Keep the host on its last accepted
 configuration until the reviewed recovery procedure succeeds.
 
-The updater has a separate unchanged write gate. Its current automatic and CLI
-paths require classic branch protection with a required `validate` status. A
-passing or skipped `hosted-validation` job cannot satisfy it. A local-only
-cutover can therefore stop the updater. Use the verified manual
-release import in this guide instead; do not weaken the updater's protections
-to force it to run. This migration changes no settings, keys, private pins or
-live host by itself.
+The updater still requires [classic protection](#weekly-template-update-prs)
+and a required `validate` status. A `hosted-validation` result cannot satisfy
+that gate. If local-only cutover stops the updater, use verified manual
+imports. Keep all required checks in place.
 
 ## Validation is pinned to immutable releases
 
@@ -374,6 +496,16 @@ Apply this ownership map before merging, and add actual customized paths to
 | `.github/workflows/validate.yml`, updater policy and customized delivery workflows | Preserve required checks, permissions, immutable suite/engine pins and established workflow ownership. No optional upstream job may replace a required producer. |
 | `fleet.json`, active evidence, delivery policy, `TEMPLATE_RELEASE`, historical compatibility | Preserve byte-for-byte, including absence, during specification import. Review engine selection and policy changes separately against their actual immediate predecessors. |
 | `next-engine-rollout-evidence.json` | Preserve unless the import includes the explicitly reviewed evidence-preparation transition below. Retain its actual predecessor bytes as validation input. |
+
+Before importing, check whether an image-free fleet needs a manager pin
+change. If so, [remove retention and verify convergence](MANAGED-IMAGES.md#upgrade-an-image-free-adopter)
+under the current policy first. Review the full transition against the actual
+predecessor. For evidence-only preparation, supply `--strict` with
+`--previous-config` and the preceding evidence files via
+`--previous-rollout-evidence` and `--previous-next-engine-rollout-evidence`.
+Include the current active and pending files too. Omit an evidence argument
+only if the file was absent at that revision. A bare strict check lacks
+that history.
 
 An established image-free fleet with unchanged active and pending evidence fails
 the strict manager-staging no-change guard. For an adopter with explicit active
@@ -580,21 +712,39 @@ and separately authorized host acceptance are distinct milestones.
 
 ### Worker diagnostics
 
-Durable worker diagnostics became available in ci-fleet
-`326d4f05355fb74e2ffec10a48e8eb5b727052e6`. If you already run the optional
-worker observer, use a [reviewed engine promotion](#upgrade-an-image-enforced-controller)
-and retain its approved HTTPS gateway. The view uses the existing
-`endpoint_observation_ui` capability. It requires no schema, initializer or
-policy validation changes, no new capability field and no data migration.
+The development template adds the optional [worker observer contract](https://github.com/RandomDevelopment/ci-fleet/blob/378cc8292a8203f92c89b6d079a251489907e0d5/docs/WORKER-VIEWS.md#enable-and-check-the-observer).
+The published v1.0.0 and v1.1.0 templates and the ordinary-CI reference
+validator at `840fb9be8a1c69404a5eebcf17855eff13c6c928` predate this feature.
+Review and update every validator used for admission before introducing either
+field. Retain existing evidence during an import.
 
-This template's validator rejects `endpoint_ui`
-and rejects `endpoint_observation_ui` in both active and pending evidence.
-Before enabling the observer for the first time, adopt independently reviewed
-schema and validator support. Follow the
-[observer setup procedure](https://github.com/RandomDevelopment/ci-fleet/blob/326d4f05355fb74e2ffec10a48e8eb5b727052e6/docs/WORKER-VIEWS.md#enable-and-check-the-observer)
-to verify the image-enforced runtime and integrate its capability evidence.
-Prepare the separately approved HTTPS gateway and enable the observer in a
-later reviewed commit. Verify activation and recovery on the authorized worker.
+The initializer leaves the observer off. Active and pending capability records
+can include a boolean `endpoint_observation_ui` while the observer is off.
+For a new controller, omit `endpoint_ui` through first installation. For an
+existing controller, follow the [engine promotion steps](#upgrade-an-image-enforced-controller)
+and promote the matching pending record unchanged. Verify the image-enforced
+runtime and integrate `endpoint_observation_ui: true` for that controller and
+engine before enabling the observer.
+
+Prepare the separately approved HTTPS gateway and follow the
+[observer setup procedure](https://github.com/RandomDevelopment/ci-fleet/blob/326d4f05355fb74e2ffec10a48e8eb5b727052e6/docs/WORKER-VIEWS.md#enable-and-check-the-observer).
+In a later commit, add the following controller field with the engine and
+active evidence unchanged.
+
+```json
+{
+  "endpoint_ui": {
+    "enabled": true,
+    "access_file": "/etc/ci-fleet/observer/access.json"
+  }
+}
+```
+
+Keep the access file itself on the worker. Verify activation and recovery on
+the authorized worker. To disable the observer, omit `endpoint_ui` and apply
+that change before changing the engine. Durable diagnostics became available
+in ci-fleet `326d4f05355fb74e2ffec10a48e8eb5b727052e6` and use the same
+capability and approved gateway.
 
 Open **Worker diagnostics** in Health or Configuration to
 [diagnose a worker failure](https://github.com/RandomDevelopment/ci-fleet/blob/326d4f05355fb74e2ffec10a48e8eb5b727052e6/docs/WORKER-VIEWS.md#diagnose-a-worker-failure).
@@ -967,17 +1117,19 @@ After bootstrap, a separately authorized root operator must verify the
 installed manager supports that capability and review its trusted installed
 configuration baseline, last-known-good record, and compatible recovery
 checkpoint. Do not enable the gate before a first installation or while an
-older manager is installed. Give the existing host-side GitHub App read-only
-Contents, Pull requests, and Actions permissions on the configuration
-repository. It needs no approval or write authority.
+older manager is installed. Give the host-side GitHub App read-only Contents
+and Pull requests permissions on the configuration repository. Add read-only
+Actions permission when the host policy requires hosted results. Give the App
+no approval or write authority.
 
 The operator provisions `/etc/ci-fleet/config-review-policy.json` and
 `/etc/ci-fleet/config-review-required`, which contains exactly `1` followed by
 a newline. Both must be root-owned regular files with mode `0600`, in
 root-owned directories that reject group and other writes. Follow the reviewed
 [fictional policy example](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/host/config-review-policy.json.example)
-for the numeric repository, workflow, and allowed reviewer IDs, trusted branch,
-and required job names. Keep the policy, marker, credentials, rendered runtime
+for the hosted policy's numeric IDs, trusted branch and required jobs.
+For signed local results, follow the [v2 cutover](#local-validation-and-hosted-cutover)
+and the [engine signing contract](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/CONFIGURATION-APPROVAL.md#signed-local-validation). Keep the policy, marker, credentials, rendered runtime
 configuration, and approval evidence host-local, outside public and private
 Git configuration. Candidate configuration cannot disable the gate. Either
 file's presence requires verification; a remaining marker with missing policy
@@ -1002,11 +1154,13 @@ or policy-adapter resume, the trusted installed verifier requires:
   an outstanding trusted `CHANGES_REQUESTED` decision blocks acceptance.
   The explicit Codex opt-in below can accept its narrow verified clean response.
   Other comments, reactions and generic completion summaries do not grant approval.
-- The latest push run of the pinned workflow on the exact applied SHA must
-  complete successfully for the trusted repository and branch. Every required
-  named job must succeed in that same run attempt. Successful PR merge-ref
-  checks alone are insufficient; queued, missing, skipped, cancelled, or failed
-  checks are rejected.
+- Policy v1 requires hosted results. Policy v2 requires a signed full local
+  result and also requires hosted results if it specifies `workflow_id` and
+  `required_jobs`. Supply both hosted fields or omit both under v2.
+- When hosted results are required, the latest push run on the exact applied
+  SHA must succeed on the trusted repository and branch. Every required job
+  must succeed in the same attempt. A PR merge-ref result, missing job,
+  skip, cancellation or pending run cannot satisfy this check.
 
 Direct pushes, unavailable or incomplete evidence, missing permissions, and
 API/network failures reject a candidate. The running controller and its
@@ -1057,9 +1211,9 @@ for the current head after any base change. A dashboard alone cannot approve.
 If subsequent activity invalidates the decision or the verifier cannot check
 its history, obtain a fresh review. Resolve outstanding change requests.
 
-Tree equality, ancestry, independent identity, successful exact-applied-SHA push
-workflow/jobs, trusted baselines, recovery enforcement and API failure behavior
-remain required. PR CI, a merge, comment, reaction or template release alone
+Tree equality, ancestry, independent identity, all validation evidence required
+by the selected host policy, trusted baselines, recovery enforcement and API
+failure behavior remain required. PR CI, a merge, comment, reaction or template release alone
 does not prove host acceptance. After separately authorized activation, verify
 real permissions, accepted/rejected reviews, compatible upgrade/recovery and
 a later timer cycle. This grants no deployment or privileged-role authority.
@@ -1095,12 +1249,10 @@ the nested deployer core pin. Do not bypass that report by changing its version.
    independently pinned deployer in derived repositories too; only embedded
    ordinary-CI byte comparisons are upstream-only. Network or digest failures
    reject verification. This step changes repository support only.
-3. Review the application-owned adapter and immutable image separately. Resolve
-   its data, migration, network, ingress, credentials and rollback requirements
-   against the constrained broker before selecting it. Retain the existing
-   deployment path. Track application work in
-   [MMPriceFeed #126](https://github.com/RandomDevelopment/mmrss/issues/126) and
-   [TF2 Recommendation Engine #373](https://github.com/RandomDevelopment/TF2-Recommendation-Engine/issues/373).
+3. Review the application adapter and immutable image separately. Resolve data,
+   migration, network, ingress, credential and rollback requirements against the
+   broker before cutover. Keep the existing path. Track
+   [MMPriceFeed #126](https://github.com/RandomDevelopment/mmrss/issues/126) and [TF2 Recommendation Engine #373](https://github.com/RandomDevelopment/TF2-Recommendation-Engine/issues/373).
 4. Before host work, obtain separate operator authorization for the isolated
    staging target, rootless daemon, protected credential/artifact provisioning,
    independent exact-source/exact-artifact approval, checkpoint creation and
@@ -1114,11 +1266,9 @@ the nested deployer core pin. Do not bypass that report by changing its version.
    issue. Production remains disabled; inventory or additional evidence cannot
    enable deployment, cleanup or rollback in the reviewed core.
 
-The deployer core pin is independent of controller `engine_ref`. Do not advance
-controller pins merely to adopt the deployer. Before any separate controller
-upgrade, remove and converge storage-retention admission. Any remaining active
-reporting or network fields still require the two integrated commits for
-next-engine evidence and promotion.
+The deployer pin is independent of controller `engine_ref`. Leave controller
+pins unchanged. For a separate controller upgrade, [remove retention first and
+stage evidence](#upgrade-an-image-enforced-controller).
 
 ### Verified-stop rollback for staging
 
@@ -1250,8 +1400,9 @@ sudo python3 /opt/ci-fleet/current/scripts/health.py capacity-report
 
 The read-only JSON report groups data by logical pool and reports nearest-rank
 p50 and p95 values for observed host and runner metrics, along with sample and
-anonymous runner-observation counts. An empty report means no managed runner
-was observed. Sampling runs on the host, keeps bounded history there, and does
+anonymous runner-observation counts. An empty report can mean the sampler
+collected no usable samples. Check sample availability before concluding
+that no managed runner ran. Sampling runs on the host, keeps bounded history there, and does
 not add data to heartbeat or outbound status-report payloads. The reviewed
 [capacity telemetry contract](https://github.com/RandomDevelopment/ci-fleet/blob/840fb9be8a1c69404a5eebcf17855eff13c6c928/docs/CAPACITY-TELEMETRY.md)
 defines the retention and data boundaries. The sampler discards records older
@@ -1294,19 +1445,36 @@ Verify [release identities](RELEASE.md#historical-preparation-and-future-release
 before trusting a new baseline. The updater checks pending and recorded
 releases for rewrites. It cannot prove authorship.
 
-Updates use a three-way merge of the recorded template snapshot, the current adopter default branch, and the target snapshot. Fork ancestry is unnecessary. Adopter-only files and nonconflicting local edits survive. `fleet.json`, `engine-rollout-evidence.json`, and `next-engine-rollout-evidence.json` remain byte-for-byte unchanged, including their absence. This preserves fleet settings, engine pins, and the delivery inventory/policy inside `fleet.json`.
+Initialize `fleet.json` first. Without it the updater stops before proposing
+an update. It merges the recorded release, the current adopter default branch
+and the target release. Fork ancestry is unnecessary. Adopter-only files and
+nonconflicting local edits survive. The updater preserves the Git modes and
+contents of `fleet.json`, `engine-rollout-evidence.json` and
+`next-engine-rollout-evidence.json`. Absent evidence stays absent.
+It appends the new identity to the existing `TEMPLATE_RELEASE` bytes.
 
 For delivery policy or other adopter-owned files outside those paths, commit `.github/template-updater.json` before enabling the job:
 
 ```json
 {
-  "preserve": ["delivery", "docs/LOCAL_POLICY.md"]
+  "preserve": ["delivery", "delivery-policy.json", "docs/LOCAL_POLICY.md"]
 }
 ```
 
-Entries are repository-relative file or directory paths, without trailing slashes or globs. This settings file is itself adopter-owned. Do not preserve template validators or schema files unless you intend to maintain them yourself.
+Use literal repository-relative file or directory paths without trailing
+slashes or globs. The `delivery` entry covers its children. The optional
+root-level `delivery-policy.json` needs its own entry here and in
+`ADOPTER_PATHS` during manual import. The updater protects the settings file
+itself. Leave `TEMPLATE_RELEASE`, `.github/template-update-status.json` and
+their parents and descendants out of the list. Preserve validators or schema
+files only if you intend to maintain them yourself.
 
-A conflict, fleet schema migration, or change to the release's deployment policy boundary produces a draft PR containing only `.github/template-update-status.json`, with the verified identities and manual-handling reasons. It imports no partial update. Follow the manual update and migration procedures above, then validate and review the result before marking the PR ready. The next run rebuilds the reserved branch from the current default branch, so copy manual work to a separate branch or disable the updater while resolving it. Never use the reserved branch for other work. Ref updates use a lease to reject concurrent changes.
+A conflict, fleet schema migration, or change to the release's deployment policy boundary produces a draft PR containing only `.github/template-update-status.json`, with the verified identities and manual-handling reasons. The report and PR name the separate reviewed deployer commit when present. If the existing PR is ready, the updater converts it to draft before pushing and stops if conversion fails. It imports no partial update. Follow the manual update and migration procedures above, then validate and review the result before marking the PR ready. The next run rebuilds the reserved branch from the current default branch, so copy manual work to a separate branch or disable the updater while resolving it. Never use the reserved branch for other work. Ref updates use a lease to reject concurrent changes.
+
+The published `v1.0.0` manifest predates the deployment policy boundary.
+The updater accepts that omission only for the verified original tag. Moving
+from that release to a declared boundary requires manual migration. Keep the
+original entry in `TEMPLATE_RELEASE` after importing the newer release.
 
 The updater never runs fetched scripts, migrations, or validators with its write token. Maintainers run the complete local suite against its proposed commit. If the separate hosted-validation flag is enabled, `pull_request` convenience validation also runs with the validation workflow's read-only token and hosted runner. A disabled or missing convenience job does not fulfill the updater's unchanged required-check gate. The updater neither merges nor enables auto-merge. Engine-pin changes and their two-commit evidence rollout remain separate work.
 
@@ -1328,6 +1496,11 @@ addition to recording the last published release baseline. Do not mistake a
 3. For scheduled updater use, configure the review/check gate and bot token below, then enable Actions. Scheduled jobs run from the default branch. Run **Update template** manually once to verify setup. If no release newer than your recorded baseline exists, it reports no update. This separate opt-in can use hosted execution even when configuration validation is disabled. For maintenance without Actions, use the verified manual import procedure above.
 
 ### Setup for existing adopters
+
+Select a reviewed suite, policy and compatibility manifest that match your
+baseline. Neither published release includes the managed-image contract used
+by the current updater tests. Follow the migration procedure below before
+using those tests on a historical checkout.
 
 Copy the reviewed `scripts/update_template.py`, `scripts/test_template_updater.py`, and `.github/workflows/template-update.yml` into your repository. The complete local suite includes the updater safety tests; copying only `scripts/validate.sh` does not. Review and commit the reviewed suite files without replacing fleet configuration or application delivery workflows. Preserve any existing required validation path until a deliberate policy migration. Keep the existing `TEMPLATE_RELEASE` history; if it is missing, establish and verify your baseline through the manual procedure above. Then follow steps 2 and 3 for new adopters.
 
@@ -1357,7 +1530,19 @@ makes the updater reject writes because its required configuration is absent.
 Use manual verified imports after the authorized migration instead of bypassing
 the gate. An updater policy redesign is separate work.
 
-GitHub-hosted Ubuntu supplies Python 3, GitHub CLI, and Git with `merge-tree --merge-base` support. Local updater runs need those tools, a clean checkout, `GITHUB_REPOSITORY=owner/repository`, separately authorized authenticated GitHub CLI/Git, and Git 2.40 or newer. The explicit CLI entry point is `GITHUB_REPOSITORY=owner/repository python3 scripts/update_template.py`. It can push a branch and create or update a PR; it is not part of read-only local validation. It requires the same unchanged review/check gate and network access, but no Actions scheduler. Neither setup changes hosts, deploys infrastructure, or grants deployment authority.
+GitHub-hosted Ubuntu supplies Python 3, GitHub CLI, and Git with `merge-tree --merge-base` support. For a local run, use a clean checkout, Python 3 and Git 2.40 or newer. Authenticate Git and GitHub CLI separately for `github.com`.
+
+After Git applies URL rewrites, `origin` must have one fetch URL and one push URL.
+Both must name the repository in `GITHUB_REPOSITORY`. You can fetch over HTTPS
+and push over SSH. Use `https://github.com/owner/repository.git`,
+`git@github.com:owner/repository.git` or `ssh://git@github.com/owner/repository.git`.
+The `.git` suffix is optional. Keep credentials out of the URLs.
+
+```bash
+GITHUB_REPOSITORY=owner/repository python3 scripts/update_template.py
+```
+
+This command can push a branch and create or update a PR. Run it separately from read-only local validation. It requires the same review and check gate and network access, but no Actions scheduler. Neither setup changes hosts, deploys infrastructure, or grants deployment authority.
 
 ## Managed-image and host-cache adoption
 
@@ -1374,11 +1559,9 @@ Remove cache settings before selecting an engine or manager without support.
 
 ### Upgrade an image-enforced controller
 
-Use the actual integrated predecessor for each change. Remove storage-retention
-admission in an earlier integrated change and verify convergence before changing
-`engine_ref`. The evidence format has no retention capability field. Re-admit
-retention only after verifying the new engine and the dedicated daemon inventory.
-Follow the [retention admission rules](#disposable-image-and-build-cache-retention).
+Use the actual integrated predecessor. [Remove retention](#disposable-image-and-build-cache-retention)
+and verify convergence before a pin change. Evidence has no retention flag.
+Verify the new engine and dedicated daemon inventory before readmission.
 
 1. Keep engine A selected in `fleet.json` and keep its active record in
    `engine-rollout-evidence.json`. Add the reviewed engine B record to the
@@ -1406,13 +1589,13 @@ retirement. Removing a generic controller requires no app workflow change.
 
 When the engine introduces a new `schema_version`, the migration is a
 reviewed, mechanical transformation — not a hand edit. Apply it inside
-the pending template merge above so the new schema, validator, migration,
+the pending snapshot import above so the new schema, validator, migration,
 and migrated private configuration are validated and committed together:
 
 1. Read the migration notes for the new schema version.
-2. Start the template merge, restore the adopter's pre-merge
+2. Stage the snapshot, restore the adopter's pre-import
    `fleet.json`, and run the migration tooling shipped with that target
-   engine/template release before committing the merge.
+   engine/template release before committing the import.
 3. Run `./scripts/validate.sh --strict` and review the diff.
 4. Roll out in two phases when controllers run the older engine. The
    vendored validator understands one schema version, so importing the
@@ -1423,7 +1606,10 @@ and migrated private configuration are validated and committed together:
      storage-retention admission. With remaining active reporting or network
      capabilities, first integrate next-engine evidence, then promote the
      matching active evidence with `engine_ref` in a second integrated commit.
-     Without those active capabilities, the pin change can be one commit.
+     Managed-image policy requires the same prior pending evidence even
+     without either capability. One pin-change commit suffices only if the
+     matching pending record is already integrated or the adopted policy
+     permits a direct change. Follow the promotion rules of that policy.
      Follow any separate engine-specific manager/bootstrap requirements and
      verify every deployed controller actually runs the new engine.
    - Phase 2 (new schema): once every still-deployed `active` or
@@ -1435,8 +1621,6 @@ and migrated private configuration are validated and committed together:
 
 ## Optional adopter registration, never telemetry
 
-This project collects **no telemetry** and there is no phone-home of any
-kind. If the community wants visibility into who operates a fleet, it is
-strictly optional and opt-in: an `ADOPTERS.md` pull request or a
-registration issue form on the public engine repository. Never a
-requirement, never automatic.
+The template collects no telemetry. To register voluntarily, open an
+`ADOPTERS.md` PR or registration issue in the public engine repository.
+Registration is optional and never automatic.
