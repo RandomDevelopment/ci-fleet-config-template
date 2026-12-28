@@ -1127,6 +1127,38 @@ class PolicyTests(unittest.TestCase):
                     self.assertEqual(validate_rollout_evidence(evidence, validation, source), {})
                     self.assertTrue(any("docker_default_bridge_cidr_config: must be a boolean" in error for error in validation.errors))
 
+    def test_bridge_activation_on_existing_pools_through_cli(self):
+        previous, name, supported, _ = self.pending_rollout()
+        current = copy.deepcopy(previous)
+        current["controllers"][name]["docker_network_policy"]["default_bridge_cidr"] = "10.65.0.1/24"
+        pools_only = copy.deepcopy(supported)
+        del pools_only[name]["docker_default_bridge_cidr_config"]
+        bridge_only = copy.deepcopy(supported)
+        bridge_only[name]["docker_network_policy_config"] = False
+        path = f"$.controllers.{name}.docker_network_policy"
+        bridge = f"{path}.default_bridge_cidr"
+        network_error = f"{path}: requires Docker network policy configuration capability evidence"
+        for strict in (True, False):
+            with self.subTest(strict=strict):
+                invalid = self.rollout_cli(None, previous, current_active=bridge_only, strict=strict)
+                self.assertEqual(invalid.returncode, 1)
+                self.assertIn(network_error, invalid.stderr)
+                pools = self.rollout_cli(None, previous, current_active=pools_only, strict=strict)
+                self.assertEqual(pools.returncode, 0, pools.stderr)
+                staged = self.rollout_cli(previous, previous, pools_only, supported, strict=strict)
+                self.assertEqual(staged.returncode, 0, staged.stderr)
+                activated = self.rollout_cli(previous, current, supported, supported, strict=strict)
+                self.assertEqual(activated.returncode, 0, activated.stderr)
+            for prior, active, error in (
+                (pools_only, supported, f"{bridge}: requires reviewed evidence from the previous integrated state"),
+                (supported, pools_only, f"{bridge}: requires default bridge CIDR capability evidence"),
+                (supported, bridge_only, network_error),
+            ):
+                with self.subTest(strict=strict, error=error):
+                    result = self.rollout_cli(previous, current, prior, active, strict=strict)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(error, result.stderr)
+
     def test_default_bridge_introduction_and_removal_require_separate_engine_changes(self) -> None:
         previous = reference_config()
         name = next(iter(previous["controllers"]))
@@ -2381,6 +2413,14 @@ class PolicyTests(unittest.TestCase):
             if CANDIDATE_ROOT == ROOT or is_upstream_repository(ROOT):
                 shutil.copyfile(CANDIDATE_ROOT / ".gitignore", ignore)
                 self.assertCountEqual(subprocess.check_output(command, text=True).splitlines(), paths)
+
+    def test_public_template_does_not_track_ignored_files(self):
+        if is_upstream_repository(ROOT):
+            ignored = subprocess.check_output([
+                "git", "-C", str(CANDIDATE_ROOT), "ls-files", "--cached", "--ignored",
+                "--exclude-per-directory=.gitignore",
+            ], text=True)
+            self.assertEqual(ignored, "", f"Tracked files ignored by the template:\n{ignored}")
 
     def test_secret_bearing_tree_paths_are_rejected(self) -> None:
         validation = Validation()

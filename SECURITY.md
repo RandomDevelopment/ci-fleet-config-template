@@ -1,14 +1,10 @@
 # Security policy
 
-This repository stores deployment relationships and policy, not credentials.
-
-Never commit passwords, tokens, private keys, GitHub App keys, SSH keys, TLS keys, production `.env` files, database connection strings containing credentials, cookies, or cloud credentials. A private repository is not a secret manager.
-
-Keep `host.env`, `ci-fleet.env`, `.env` and `.env.*` files out of Git, including `.env.example`.
-Git ignores these names and files ending in `.keystore` regardless of letter case.
-Validation rejects them even if you force-add an empty file.
-
-Configuration may list required secret **names**, such as `DATABASE_URL`, because their values live in GitHub Environments, root-owned host files, or an external secret manager.
+Keep credentials out of Git, including private repositories. Store only
+secret names such as `DATABASE_URL`. Keep the values in GitHub Environments,
+root-owned host files or a secret manager. Review files before staging them.
+The [scanner](scripts/scan_committed_secrets.py) can miss credentials such as
+session cookies and cloud tokens.
 
 If a secret is committed, revoke or rotate it immediately before removing it from Git history. Treat deletion from the latest commit as insufficient.
 

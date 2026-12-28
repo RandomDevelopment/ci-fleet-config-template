@@ -11,6 +11,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from itertools import product
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -114,6 +115,19 @@ class ReleaseUpdateTests(unittest.TestCase):
         setup = guide.split("### Setup for new adopters\n", 1)[1].split("### Setup for existing adopters", 1)[0]
         self.assertEqual(setup.split("```text\n", 1)[1].split("```", 1)[0].strip(),
                          "v1.1.0 a963f867ca5f9a968d7cb57088870e7cd8f5824e")
+
+    def test_published_v110_identities(self):
+        notes = (ROOT / "docs/RELEASE.md").read_text(encoding="utf-8")
+        published = notes.split("## Published v1.1.0 release\n", 1)[1].split("\n## ", 1)[0]
+        for label, value in (
+            ("Annotated tag object ID", V110_TAG_OID),
+            ("Template commit", "32db46f1247b184f267bdc6c401d63b69598fe6e"),
+            ("Reviewed ci-fleet commit", "aa9bbb27a4746fc80ce27d8932de68450b28364b"),
+            ("Reviewed deployer ci-fleet commit", "c67d18d24ceb5f22569d8887b94f7198a448ccde"),
+        ):
+            prefix = f"- {label}:"
+            entries = [line for line in published.splitlines() if line.startswith(prefix)]
+            self.assertEqual(entries, [f"{prefix} `{value}`"])
 
     def test_local_validation_runs_release_update_with_template_fixtures(self) -> None:
         entrypoint = (ROOT / "scripts" / "local_validate.py").read_text(encoding="utf-8")
@@ -448,6 +462,26 @@ class ReleaseUpdateTests(unittest.TestCase):
             self.assertFalse((adopter / ".github/dependabot.yml").exists())
             git(adopter, "diff", "--exit-code", prior, "HEAD", "--", ".",
                 ":(exclude)README.md", ":(exclude).github/dependabot.yml")
+
+    def test_snapshot_imports_keep_the_adopters_delivery_policy(self):
+        path = "delivery-policy.json"
+        for tag, present in product(("v1.2.0", None), (True, False)):
+            with self.subTest(tag=tag, present=present), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                template = self.create_template(root, "initial snapshot")
+                adopter = self.create_adopter(root, template, "sample")
+                git(adopter, "remote", "add", "template", str(template))
+                if present:
+                    (adopter / path).write_text('{"owner":"adopter"}\n')
+                git(adopter, "add", ".")
+                git(adopter, "commit", "-qm", "private fleet")
+                (template / path).write_text('{"owner":"template"}\n')
+                git(template, "add", path)
+                git(template, "commit", "-qm", "add example policy")
+                if tag:
+                    git(template, "tag", "-a", tag, "-m", tag)
+                self.import_snapshot(adopter, template, "none", tag)
+                git(adopter, "diff", "--exit-code", "HEAD^", "HEAD", "--", path)
 
     def test_published_release_evidence_preserves_historical_preparation(self) -> None:
         release_notes = (ROOT / "docs" / "RELEASE.md").read_text(encoding="utf-8")

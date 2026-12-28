@@ -43,8 +43,7 @@ active runtime capabilities.
 
 ## Image identity
 
-For each engine commit and architecture, `managed_images` records distinct,
-nonzero `sha256:` IDs for `controller` and `runner`.
+Record the reviewed controller and runner image IDs for each architecture.
 If the selected runtime source advertises
 `portable_managed_image_ids`, these IDs are original image config
 digests. Older sources retain exact opaque local Docker IDs. Do not infer the
@@ -123,9 +122,7 @@ target record.
 3. In a later evidence-only commit, add the target's reviewed pending records.
    Keep the entire fleet and active evidence unchanged. Every controller needs
    a matching previously integrated pending record, including controllers with
-   no optional status/network blocks. Use booleans for `portable_managed_image_ids`
-   and `endpoint_observation_ui` in active or pending evidence. Both are optional.
-   Source review does not attest runtime activation. Keep `endpoint_ui`
+   no optional status/network blocks. Keep `endpoint_ui`
    absent through manager staging, image activation and
    evidence promotion. Enable the [worker observer](UPDATING.md#worker-diagnostics)
    in a later commit after verifying the runtime.
@@ -156,7 +153,7 @@ unused pending records only when the complete image-free fleet and every active
 record remain unchanged. Every controller must have explicit active evidence
 matching its selected engine. Validate the actual immediate predecessor and
 review the replacement target's capabilities normally. Remove the sidecar when
-canceling its last entry; an empty sidecar is invalid.
+canceling its last entry.
 The independently pinned trusted validator and executing manager must support
 this route; candidate-local acceptance cannot override an older trusted policy.
 

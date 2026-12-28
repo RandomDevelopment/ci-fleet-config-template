@@ -60,11 +60,8 @@ Before starting, prepare:
      --runner-image-digest sha256:REVIEWED_RUNNER_SCALAR
    ```
 
-   Use the target architecture and the two reviewed image config digests.
-   Run `./scripts/init.sh --help` for other options. Only the byte-for-byte
-   original `fleet.json` at the repository root can be replaced automatically.
-   Review any other existing output before using `--force` to replace it.
-   Use a regular file. The initializer rejects symlinks even with `--force`.
+   See `./scripts/init.sh --help` for other options. Review existing output
+   before replacing it with `--force`. Keep a copy of any local edits.
 
 2. Review the logical mappings in `fleet.json`. Keep the
    `engine-rollout-evidence.json` controller map empty for the first install
@@ -159,15 +156,8 @@ git fetch --deepen=1 origin "$config_ref"
 If either check still fails, stop before bootstrap and restore a complete
 checkout of the reviewed revision.
 
-When no controller needs active evidence, the empty
-[`engine-rollout-evidence.json`](engine-rollout-evidence.json) is
-`{"schema_version":1,"status_reporting_engine_capabilities":{}}`.
-Omit `next-engine-rollout-evidence.json` when no records are pending.
-JSON `null` is invalid for either file in either commit.
-
-Use a dedicated runner group. Both validation and GitHub App bootstrap
-reject `default`. List each repository once regardless of case, with a
-unique numeric ID.
+For an empty active map, see the [initial evidence file](engine-rollout-evidence.json).
+Remove the pending file when you promote the last record.
 
 Immediately before authorizing live bootstrap, the owner checks each
 `--allow-repository` pair against GitHub and confirms the matching job queue
@@ -231,11 +221,8 @@ keys, host addresses, VM and storage details, and rendered runtime files
 outside Git. Use [protected credential storage](SECURITY.md) and establish
 deployment approval separately.
 
-Use a registry name in both `organization.registry` and project image paths.
-The validator rejects IP literals there. The only address exception is reviewed Docker allocation policy in
-`default_address_pools[].base` and `default_bridge_cidr`, after engine support
-has been staged. The [Docker policy guide](docs/UPDATING.md#optional-docker-network-and-storage-policy)
-covers optional policy and why documentation CIDRs must stay in review fixtures.
+Review [Docker allocation ranges](docs/UPDATING.md#address-pools-and-the-default-bridge)
+against the host networks before rolling them out.
 
 The public engine and template use the [Unlicense](LICENSE). See
 [third-party notices](THIRD_PARTY_NOTICES.md) when copying third-party material.

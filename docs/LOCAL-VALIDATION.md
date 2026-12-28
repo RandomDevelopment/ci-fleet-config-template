@@ -120,42 +120,23 @@ sudo python3 -I /trusted/template/scripts/local_validate.py \
   --output /results/new-dir
 ```
 
-`--output` must name a new directory outside every Git worktree and Git storage
-path, including the source, trusted template suite and engine-policy repositories.
-An ignored artifact directory inside any of these repositories is rejected.
-Subdirectories and symlink aliases do not bypass this boundary. Bare input
-repositories are allowed, but output must remain outside their storage too.
+Keep results outside every worktree and Git storage directory, including
+bare repositories. Choose a fresh path for each run.
 
 If Git cannot identify the output location, check the enclosing directories
 for broken `.git` markers and run again with a new, external path.
 
-`--repository-name` is the actual operator-selected owner/repository identity,
-not a value inferred from candidate files or its remote. Only
-`RandomDevelopment/ci-fleet-config-template` selects fictional upstream
-fixtures. Never supply that identity for an adopter. The suite preserves the
-public fixture's origin identity in isolated checkouts so upstream-only tests
-do not silently disappear after cloning from a local path. Fictional upstream
-reference configurations use non-strict validation for pin/image updates.
-Strict adopters require managed-image target-evidence promotion. Both modes
-retain reporting/network predecessor and evidence checks when configured.
-Initialized adopters must pass
-strict validation, including transition checks against committed prior fleet,
-active evidence and next-engine evidence when a prior integrated state exists.
+Set `--repository-name` to the actual owner and repository. Only
+`RandomDevelopment/ci-fleet-config-template` selects the public examples.
+For adopters, use the real integrated predecessor with its active and pending
+evidence so the suite can check the strict transition.
 
 If no prior integrated state exists, explicitly pass
 `--base 0000000000000000000000000000000000000000`. This assertion applies even
 when an imported source commit has parents. The report records
 `prior_state_absent: true`. Conventional-commit and committed-secret checks
-cover the complete source and original reviewed histories. The configuration
-adapter uses an empty prior controller set and supplies no previous active or
-next-engine evidence; current-state and current-evidence checks still run.
-Do not use this sentinel to omit an existing integrated state or its evidence.
-Every nonzero base must contain a committed `fleet.json` and pass the usual
-ancestry and transition checks. Both policy stages reject a missing file or
-a directory named `fleet.json`.
-
-If you omit `--reviewed-head`, the launcher uses `--source` as the reviewed
-head. Passing `--reviewed-head ""` fails validation.
+cover the complete source and original reviewed histories. Use the real
+base whenever a prior state exists. Restore missing history before validating.
 
 When validating an applied merge or squash commit, add
 `--reviewed-head ORIGINAL_PR_HEAD_SHA`. Set `--source` to the applied commit
@@ -168,11 +149,8 @@ the actual target/base commit, including when the source comes from a fork.
 For a main-branch push, use the source commit. To validate a PR title locally,
 pass `--pr-title "$PR_TITLE"` as one quoted argument.
 
-The full suite always runs the independently pinned engine's secret scanner.
-When its bytes match the reviewed suite's scanner, the suite scans one range
-per distinct head. For other pins it scans each distinct commit with
-`--commit` for compatibility with older engines. The report lists each commit
-once, including the selected head even for an empty range.
+Review the scanner in the independently selected engine policy. The
+[launcher](../scripts/local_validate.py) checks both histories with that scanner.
 
 The baseline engine at `840fb9be` scans content but lacks the case-insensitive
 `.keystore` filename rule. A file removed before the final tree can escape
@@ -180,29 +158,14 @@ that name check. For full history coverage, independently review an engine
 scanner with the rule introduced in `16880ad08ee0c62512101e4e9ee08b4e1de40a86`.
 Changing the standalone scanner alone leaves the selected engine unchanged.
 
-The fallback covers older engine scanners. Independently review a suite pin
-whose tests trace Git inside the scanner's Git subprocess and include both
-shell and Python scripts in launcher fixtures. Older suites that rely on
-inherited `GIT_TRACE` or Python-only fixtures fail against this launcher.
+Use a suite that tests the scanner without inherited `GIT_TRACE` and includes
+both shell and Python launcher fixtures. Older suites can fail against this launcher.
 
 You can extract `scripts/scan_committed_secrets.py` as a single file and run
 it with `--repository PATH --commit-range BASE..HEAD`. Supply full commit SHAs.
 Range scans require complete history, including a single head passed to
 `--commit-range`. Use `--commit SHA` to inspect just one tree in a shallow clone.
-Both options require commit objects.
-It ignores inherited Git settings, replacement refs, grafts and global or
-system configuration. It checks every path in every proposed tree through one
-Git batch reader and caches matching line numbers for up to 1,024 blob IDs
-per invocation.
-
-Git ignore rules help prevent accidental staging. The validators independently
-reject `.env.example`, `host.env` and case variants even when Git lists them.
-Keep credentials out of every file, including files with permitted names.
-
-The syntax stage lists tracked files recursively under `scripts/`. Bash parses
-each `.sh` file separately, ShellCheck checks all of them and Python compiles
-every `.py` file in isolated mode. A failed listing or an empty set of either
-file type fails validation.
+Check the [security policy](../SECURITY.md) before staging files.
 
 Choose a reviewed suite that supports the [managed-image migration](MANAGED-IMAGES.md).
 For established adopters, both the engine and the template check transitions
@@ -210,17 +173,10 @@ against the committed predecessor. Each receives current and previous active
 and pending evidence when present. Use a reviewed engine that supports both
 pending evidence arguments. A candidate cannot supply its own trusted validator.
 
-The [pinned runner](../scripts/run_candidate_tests.py) runs the trusted
-inventory first. A changed test needs a new ID to run as a supplemental
-case under an older pin. Reusing an ID leaves the pinned definition in effect.
-For adopters, the public fixtures cover upstream comparisons. Candidate
-deployer metadata must still match the independently reviewed deployer.
-The updated runner takes the Docker policy example and notices from upstream
-candidates and checks workflow references in the source checkout. It keeps
-private configuration out of the public fixture. The upstream probe runs the
-candidate compatibility checker separately after the trusted checker.
-Use an independently reviewed suite that includes these tests and matches
-the standalone initializer and validator digests.
+Give new regression cases distinct test IDs. The [pinned runner](../scripts/run_candidate_tests.py)
+keeps the trusted version of each existing test. Select a suite that matches
+the initializer and validator digests and includes all required public fixtures.
+Keep private configuration out of those fixtures.
 
 For paired adopter checks, read the combined stage log in the report.
 It includes the public run, candidate run and driver diagnostics after
@@ -254,20 +210,10 @@ targets within the same checkout and outside `.git`, even for dangling links.
 The suite restores separate verified copies for each stage. It filters
 inherited Git settings and disables object replacement and grafts.
 
-Each command has a default 180-second timeout, adjustable with `--timeout`.
-The shared executor starts a unique system-manager transient service per command.
-PID 1 tracks the entire cgroup, including detached and double-fork children, and
-enforces the deadline. When the command's recorded main process exits, the
-trusted client asks the manager to stop its cgroup. Cgroup lifetime keeps
-cleanup helpers alive through the 60-second stop grace, even if a shell exits
-before its child. Forced termination fails the check.
-
-Success requires a protected manager receipt, a successful command result and
-an empty cgroup before another stage begins. Missing receipts, cancellation,
-timeout and incomplete cleanup fail validation. There are no Python process-tree
-walks, pidfds or child subreapers in this repository. Manager failure or uncertain
-cleanup requires discarding the worker. Killing the launcher leaves PID 1's
-deadline in place, but cannot produce accepted completion evidence.
+Use `--timeout` to change the 180-second command deadline. Allow another
+60 seconds for cgroup cleanup. If the system manager fails or cleanup is
+uncertain, discard the worker. A killed launcher cannot produce completion
+evidence even if PID 1 stops the job.
 
 Export the one complete result directory once to durable storage outside the
 worker, verify its report and every recorded log hash there, and use that bundle
@@ -385,14 +331,10 @@ python3 -I /trusted/template/scripts/check_selective_adopter.py \
   --repository "$repository" --source "$source" --base "$base"
 ```
 
-The [selective check](../scripts/check_selective_adopter.py) accepts only
-the original v1.0.0 tag record and the exact
-[compatibility file](../examples/selective-v1/template-compatibility.json).
-It verifies both commits, the strict fleet transition, active and optional
-pending evidence, and the source tree's file names. Each commit must supply
-regular files for the release record, compatibility file, fleet and active
-evidence. For first integration only, pass forty zeroes as the base. This
-uses an empty predecessor. A missing file on a real predecessor fails.
+The [selective check](../scripts/check_selective_adopter.py) requires the
+[original compatibility file](../examples/selective-v1/template-compatibility.json)
+and v1.0.0 tag record in both revisions. For first integration only, use forty
+zeroes as the base.
 
 Run the command from a reviewed template with Python 3.11 or later and Git.
 It reads committed blobs and executes only the trusted suite. It does not
