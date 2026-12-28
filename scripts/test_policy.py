@@ -2351,6 +2351,37 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(len(expected), 1, script)
                 self.assertEqual(assignment.findall(standalone), expected, script)
 
+    def test_gitignore_covers_secret_bearing_paths(self) -> None:
+        previously_ignored = [
+            ".env", ".env.local", "id.key", "cert.pem", "store.p12", "store.pfx", "app.keystore",
+            "credentials/token", "secrets/token", "private/token",
+        ]
+        previously_exposed = [
+            ".ENV", ".env.example", "nested/.EnV.LoCaL", "host.env", "HOST.ENV", "ci-fleet.env",
+            "CI-FLEET.ENV", "nested/host.env", "nested/ci-fleet.env", "nested/HoSt.EnV",
+            "nested/Ci-FlEeT.eNv", "id.KEY", "id.kEy", "cert.PEM", "cert.PeM", "store.P12",
+            "store.PFX", "store.pFx", "nested/app.KEYSTORE", "app.KeYsToRe",
+            "Credentials/token", "nested/SeCrEtS/token", "PrIvAtE/token",
+        ]
+        allowed = ["README.md", "fleet.json", "scripts/validate.py", "host.env.example",
+                   "app.keystore.txt", "docs/private.md", "secrets-guide/token"]
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(["git", "init", "-q", "--template=", directory], check=True)
+            ignore = Path(directory) / ".gitignore"
+            paths = previously_ignored + previously_exposed
+            command = ["git", "-C", directory, "-c", "core.ignoreCase=false", "-c", "core.excludesFile=/dev/null",
+                       "check-ignore", "--", *paths, *allowed]
+            ignore.write_text(
+                ".env\n.env.*\n!.env.example\n*.key\n*.pem\n*.p12\n*.pfx\n*.keystore\n"
+                "credentials/\nsecrets/\nprivate/\n",
+                encoding="utf-8",
+            )
+            self.assertCountEqual(subprocess.check_output(command, text=True).splitlines(), previously_ignored)
+            # The runner copies the suite's .gitignore into ROOT. Adopters own their ignore rules.
+            if CANDIDATE_ROOT == ROOT or is_upstream_repository(ROOT):
+                shutil.copyfile(CANDIDATE_ROOT / ".gitignore", ignore)
+                self.assertCountEqual(subprocess.check_output(command, text=True).splitlines(), paths)
+
     def test_secret_bearing_tree_paths_are_rejected(self) -> None:
         validation = Validation()
         with tempfile.TemporaryDirectory() as directory:
