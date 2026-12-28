@@ -23,6 +23,9 @@ OID = re.compile(r"[0-9a-f]{40}\Z")
 
 
 def run(*args: str, input: bytes | None = None, env: dict | None = None) -> bytes:
+    if args[0] == "gh":
+        # Without GH_HOST, gh can default to the only saved Enterprise host.
+        env = {**(os.environ if env is None else env), "GH_HOST": "github.com"}
     result = subprocess.run(args, input=input, capture_output=True, env=env, timeout=45)
     if result.returncode:
         # Do not echo command output: an authentication failure may contain credentials.

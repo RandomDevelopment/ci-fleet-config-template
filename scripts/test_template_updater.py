@@ -401,6 +401,17 @@ class UpdaterTests(unittest.TestCase):
                 updater.git("config", "remote.origin.pushurl", push)
                 updater.require_origin("fictional/config")
 
+    def test_github_cli_does_not_default_to_a_saved_enterprise_host(self) -> None:
+        updater.git("remote", "add", "origin", "https://github.com/fictional/config")
+        gh = self.directory / "gh"
+        gh.write_text('#!/bin/sh\nprintf "%s" "$GH_HOST" > "$0.host"\nexit 1\n')
+        gh.chmod(0o755)
+        with patch.dict(os.environ, GITHUB_REPOSITORY="fictional/config", PATH=f"{self.directory}:{os.environ['PATH']}"):
+            os.environ.pop("GH_HOST", None)
+            with self.assertRaisesRegex(RuntimeError, "gh api failed"):
+                updater.main()
+        self.assertEqual(gh.with_suffix(".host").read_text(), "github.com")
+
     def test_invalid_github_identity_stops_before_git_or_api_calls(self) -> None:
         for repository, host, reason in (
             (updater.UPSTREAM.lower(), "github.com", "public template"),
