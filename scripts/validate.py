@@ -295,7 +295,11 @@ def scan_tree_path_list(path_list: Path, validation: Validation) -> None:
 
 
 def unique_strings(values: list[Any]) -> bool:
-    return all(isinstance(value, str) for value in values) and len(values) == len(set(values))
+    # Reject non-string entries before building a set so nested objects or
+    # arrays report a validation error instead of raising TypeError.
+    if not all(isinstance(value, str) for value in values):
+        return False
+    return len(values) == len(set(values))
 
 
 def validate_image(value: Any, path: str, message: str, validation: Validation) -> None:
@@ -568,7 +572,7 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         validation.require(isinstance(repository, str) and bool(REPOSITORY.fullmatch(repository)), f"{path}.repository", "must be owner/repository")
         validate_image(image, f"{path}.image", "must be a container image path without a mutable tag", validation)
         validation.require(isinstance(pool_name, str) and pool_name in pools, f"{path}.ci_pool", "must reference a declared runner pool")
-        if isinstance(pool_name, str) and isinstance(pools.get(pool_name), dict) and isinstance(pools[pool_name].get("allowed_repositories"), list):
+        if isinstance(repository, str) and isinstance(pool_name, str) and isinstance(pools.get(pool_name), dict) and isinstance(pools[pool_name].get("allowed_repositories"), list):
             validation.require(repository in pools[pool_name]["allowed_repositories"], f"{path}.repository", "must be explicitly allowed by its CI pool")
         contract = project.get("ci_contract")
         contract_path = f"{path}.ci_contract"

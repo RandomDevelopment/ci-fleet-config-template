@@ -2232,6 +2232,43 @@ class PolicyTests(unittest.TestCase):
         config["runner_pools"]["trusted-ci"] = []
         self.assert_rejected(config, "trusted-ci: must be an object")
 
+    def test_malformed_inventory_lists_report_the_field_through_the_cli(self):
+        # Issue #87: vary one list at a time through validate.py itself (not
+        # just errors_for) and require the affected field without a traceback.
+        previous, _, active, _ = self.pending_rollout()
+        targets = (
+            ("routing_labels", lambda c: c["runner_pools"]["trusted-ci"]),
+            ("allowed_repositories", lambda c: c["runner_pools"]["trusted-ci"]),
+            ("required_secret_names", lambda c: c["environments"]["production"]),
+            ("deployments", first_project),
+        )
+        for field, section_of in targets:
+            original = section_of(previous)[field]
+            cases = (
+                ("empty_list_entry", [*original, []], f"{field}[{len(original)}]"),
+                ("object_entry", [*original, {}], f"{field}[{len(original)}]"),
+                ("null_entry", [*original, None], f"{field}[{len(original)}]"),
+                ("int_entry", [*original, 1], f"{field}[{len(original)}]"),
+                ("duplicate_entry", [*original, original[0]], f"{field}: must contain unique"),
+                ("duplicate_objects", [{}, {}], f"{field}: must contain unique"),
+                ("duplicate_lists", [[], []], f"{field}: must contain unique"),
+            )
+            for label, mutated, expected in cases:
+                with self.subTest(field=field, case=label):
+                    current = copy.deepcopy(previous)
+                    section_of(current)[field] = mutated
+                    result = self.rollout_cli(previous, current, active, active, strict=False)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertIn(expected, result.stderr)
+
+    def test_non_string_project_repository_reports_only_format_error(self):
+        config = reference_config()
+        first_project(config)["repository"] = {"owner": "example-org"}
+        errors = errors_for(config)
+        self.assertTrue(any(".repository: must be owner/repository" in e for e in errors), errors)
+        self.assertFalse(any("explicitly allowed by its CI pool" in e for e in errors), errors)
+
     def test_duplicate_runner_group_is_rejected(self) -> None:
         config = reference_config()
         duplicate = copy.deepcopy(config["runner_pools"]["trusted-ci"])
